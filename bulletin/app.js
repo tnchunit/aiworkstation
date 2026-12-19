@@ -778,9 +778,395 @@ function performOCR(dataUrl) {
     }
 }
 
+// ==================== Upgraded Client-Side OCR Engine ====================
+let cachedEngWorkerPromise = null;
+let cachedChiWorkerPromise = null;
+
+function getTesseractWorkerOptions(onStatus) {
+    return {
+        workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+        corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
+        langPath: 'https://tessdata.projectnaptha.com/4.0.0',
+        workerBlobURL: true,
+        logger: m => {
+            if (onStatus && m && m.status === 'recognizing text' && typeof m.progress === 'number') {
+                onStatus(`瀏覽器 OCR 辨識中... ${Math.round(m.progress * 100)}%`);
+            }
+        }
+    };
+}
+
+async function getOcrWorker(lang, onStatus) {
+    if (typeof Tesseract === "undefined") {
+        throw new Error("尚未載入 OCR 庫，請檢查網路連線。");
+    }
+    if (lang === 'eng') {
+        if (!cachedEngWorkerPromise) {
+            if (onStatus) onStatus("載入輕量高速數字 OCR 引擎 (首次約 1~2 秒)...");
+            cachedEngWorkerPromise = Tesseract.createWorker('eng', 1, getTesseractWorkerOptions(onStatus)).catch(err => {
+                cachedEngWorkerPromise = null;
+                throw err;
+            });
+        }
+        return cachedEngWorkerPromise;
+    }
+    if (!cachedChiWorkerPromise) {
+        if (onStatus) onStatus("載入繁體中文 OCR 引擎 (首次約數秒)...");
+        cachedChiWorkerPromise = Tesseract.createWorker('chi_tra+eng', 1, getTesseractWorkerOptions(onStatus)).catch(err => {
+            cachedChiWorkerPromise = null;
+            throw err;
+        });
+    }
+    return cachedChiWorkerPromise;
+}
+
+function stripLongTableLines(grayArr, width, height) {
+    // Erase long continuous horizontal and vertical table border lines so Tesseract
+    // doesn't treat bordered bulletin table cells as non-text graphics.
+    const isDark = (v) => v < 195;
+    const minHRun = Math.max(70, Math.floor(width * 0.18));
+    const minVRun = Math.max(70, Math.floor(height * 0.18));
+    const eraseMask = new Uint8Array(width * height);
+
+    // Detect horizontal border lines
+    for (let y = 0; y < height; y++) {
+        const rowOff = y * width;
+        let runStart = -1;
+        for (let x = 0; x <= width; x++) {
+            const dark = x < width && isDark(grayArr[rowOff + x]);
+            if (dark) {
+                if (runStart === -1) runStart = x;
+            } else if (runStart !== -1) {
+                const runLen = x - runStart;
+                if (runLen >= minHRun) {
+                    for (let ry = Math.max(0, y - 2); ry <= Math.min(height - 1, y + 2); ry++) {
+                        const rOff = ry * width;
+                        for (let rx = runStart; rx < x; rx++) {
+                            eraseMask[rOff + rx] = 1;
+                        }
+                    }
+                }
+                runStart = -1;
+            }
+        }
+    }
+
+    // Detect vertical border lines
+    for (let x = 0; x < width; x++) {
+        let runStart = -1;
+        for (let y = 0; y <= height; y++) {
+            const dark = y < height && isDark(grayArr[y * width + x]);
+            if (dark) {
+                if (runStart === -1) runStart = y;
+            } else if (runStart !== -1) {
+                const runLen = y - runStart;
+                if (runLen >= minVRun) {
+                    for (let rx = Math.max(0, x - 2); rx <= Math.min(width - 1, x + 2); rx++) {
+                        for (let ry = runStart; ry < y; ry++) {
+                            eraseMask[ry * width + rx] = 1;
+                        }
+                    }
+                }
+                runStart = -1;
+            }
+        }
+    }
+
+    for (let i = 0; i < grayArr.length; i++) {
+        if (eraseMask[i]) grayArr[i] = 255;
+    }
+}
+
+function preprocessImageForOcr(dataUrl, mode = 'grayscale') {
+    return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+            try {
+                const srcW = img.naturalWidth || img.width;
+                const srcH = img.naturalHeight || img.height;
+                if (!srcW || !srcH) {
+                    resolve(dataUrl);
+                    return;
+                }
+                // Upscale small web screenshots to print-grade resolution (~3x, capped at 2400px)
+                let scale = 3.0;
+                if (srcW * scale < 1200) scale = Math.min(4.0, 1200 / srcW);
+                const maxSide = Math.max(srcW * scale, srcH * scale);
+                if (maxSide > 2400) scale = 2400 / Math.max(srcW, srcH);
+                scale = Math.max(1.5, scale);
+
+                const pad = 32;
+                const dstW = Math.round(srcW * scale);
+                const dstH = Math.round(srcH * scale);
+
+                const canvas = document.createElement("canvas");
+                canvas.width = dstW + pad * 2;
+                canvas.height = dstH + pad * 2;
+                const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = "high";
+                ctx.drawImage(img, pad, pad, dstW, dstH);
+
+                const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const d = imgData.data;
+                const w = canvas.width;
+                const h = canvas.height;
+                const grayArr = new Uint8Array(w * h);
+
+                for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+                    const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+                    let v;
+                    if (mode === 'threshold') {
+                        v = gray < 180 ? 0 : 255;
+                    } else {
+                        v = (gray - 128) * 1.5 + 136;
+                        if (v > 232) v = 255;
+                        else if (v < 28) v = 0;
+                        else v = Math.max(0, Math.min(255, Math.round(v)));
+                    }
+                    grayArr[p] = v;
+                }
+
+                // Strip long table lines that confuse Tesseract page segmentation
+                stripLongTableLines(grayArr, w, h);
+
+                for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+                    const v = grayArr[p];
+                    d[i] = d[i + 1] = d[i + 2] = v;
+                    d[i + 3] = 255;
+                }
+
+                ctx.putImageData(imgData, 0, 0);
+                resolve(canvas.toDataURL("image/png"));
+            } catch (e) {
+                console.warn("OCR preprocess fallback:", e);
+                resolve(dataUrl);
+            }
+        };
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+    });
+}
+
+function normalizeFullWidthDigits(str) {
+    return String(str || "")
+        .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+        .replace(/：/g, ":");
+}
+
+function normalizeDigitLikeToken(tok) {
+    if (!tok || tok.length < 5 || tok.length > 7) return "";
+    const mapped = tok
+        .replace(/[OoDQ]/g, "0")
+        .replace(/[Il|!]/g, "1")
+        .replace(/[Zz]/g, "2")
+        .replace(/[Ss]/g, "5")
+        .replace(/B/g, "8");
+    const digitCount = (tok.match(/\d/g) || []).length;
+    if (/^\d{5,7}$/.test(mapped) && digitCount >= 4) {
+        return mapped;
+    }
+    return "";
+}
+
+function extractBulletinIdFromText(rawText) {
+    const text = normalizeFullWidthDigits(rawText || "");
+    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+    // Priority 1: Anchor on label ("公告編號" / "編號" / common OCR variants) on same or next 3 lines
+    for (let i = 0; i < lines.length; i++) {
+        const clean = lines[i].replace(/\s+/g, "");
+        if (/公告編號|編號|編虎|縮號|號[:：]/.test(clean)) {
+            const direct = clean.match(/(?:^|[^\d])([1-5]\d{5})(?:[^\d]|$)/) || clean.match(/\d{6}/) || clean.match(/\d{5,7}/);
+            if (direct) return direct[1] || direct[0];
+
+            const tokens = lines[i].split(/[^0-9A-Za-z|!]+/).filter(Boolean);
+            for (const t of tokens) {
+                const fixed = normalizeDigitLikeToken(t);
+                if (fixed && /^[1-5]\d{5}$/.test(fixed)) return fixed;
+            }
+
+            // Check following 3 lines in case table cell wrapped
+            for (let j = i + 1; j <= Math.min(lines.length - 1, i + 3); j++) {
+                const nextClean = lines[j].replace(/\s+/g, "");
+                const m2 = nextClean.match(/^([1-5]\d{5})$/) || nextClean.match(/(?:^|[^\d])([1-5]\d{5})(?:[^\d]|$)/);
+                if (m2) return m2[1];
+                const nextTokens = lines[j].split(/[^0-9A-Za-z|!]+/).filter(Boolean);
+                for (const t of nextTokens) {
+                    const fixed = normalizeDigitLikeToken(t);
+                    if (fixed && /^[1-5]\d{5}$/.test(fixed)) return fixed;
+                }
+            }
+        }
+    }
+
+    // Priority 2: Strip dates, times, phone numbers, and 8+ digit doc numbers, then match 6-digit Tainan bulletin ID
+    const scrubbed = text
+        .replace(/\b20\d{2}[\/\-\.]\d{1,2}[\/\-\.]\d{1,2}\b/g, " ")
+        .replace(/\b1[01]\d[\/\-\.]\d{1,2}[\/\-\.]\d{1,2}\b/g, " ")
+        .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, " ")
+        .replace(/\b0\d-\d{6,8}\b/g, " ")
+        .replace(/\d{8,}/g, " ");
+
+    // Exact 6-digit ID (prefer 2xxxxx / 3xxxxx / 4xxxxx / 1xxxxx)
+    const exactMatches = [...scrubbed.matchAll(/(?:^|[^\d])([1-5]\d{5})(?:[^\d]|$)/g)].map(m => m[1]);
+    if (exactMatches.length > 0) {
+        // Prefer 2xxxxx or 3xxxxx (current Tainan bulletin range)
+        const preferred = exactMatches.find(id => /^[234]\d{5}$/.test(id));
+        return preferred || exactMatches[0];
+    }
+
+    // Typo-normalized 6-char tokens (e.g. 30051O -> 300510)
+    const rawTokens = scrubbed.split(/[^0-9A-Za-z|!]+/).filter(Boolean);
+    for (const t of rawTokens) {
+        const fixed = normalizeDigitLikeToken(t);
+        if (fixed && /^[1-5]\d{5}$/.test(fixed)) {
+            return fixed;
+        }
+    }
+
+    return "";
+}
+
+function parseClientOcrMetadata(fullText, detectedBid) {
+    const normalized = normalizeFullWidthDigits(fullText || "");
+    const lines = normalized.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const bid = detectedBid || extractBulletinIdFromText(normalized);
+
+    let titleParts = [];
+    for (const l of lines) {
+        const c = l.replace(/\s+/g, "");
+        if (c.includes("附件") || c.includes("限簽收") || /\.(pdf|docx?|xlsx?|odt|zip|rar)/i.test(c)) continue;
+        if (c.includes("公告標題") || c.startsWith("請各校") || (c.includes("學年度") && c.length > 10)) {
+            titleParts.push(l.replace(/公告標題[：:]*/, "").trim());
+        }
+    }
+    const title = titleParts.join(" ").replace(/\s+/g, "") || "";
+
+    let office = "";
+    for (const l of lines) {
+        const c = l.replace(/\s+/g, "");
+        if (c.includes("公佈單位") || c.includes("公告單位") || c.includes("公布單位")) {
+            office = l.replace(/.*公[佈布告]單位[.:：\s]*/, "").replace(/\s+/g, "").trim();
+        }
+    }
+
+    let dateStr = "";
+    for (const l of lines) {
+        const m = l.replace(/\s+/g, "").match(/(\d{4}\/\d{1,2}\/\d{1,2}.*?\d{1,2}:\d{1,2})/);
+        if (m) { dateStr = m[1]; break; }
+    }
+
+    const isRestricted = normalized.includes("限簽收");
+    let attName = "";
+    const mFn = normalized.replace(/\s+/g, "").match(/([^\s：:]+?[\.\~](?:pdf|docx?|xlsx?|odt|ods|zip|rar))/i);
+    if (mFn) {
+        attName = mFn[1].replace(/~/g, ".").replace("附件", "").replace("限簽收人員下載", "").replace("限簽收人員", "").replace(/^[：:]+/, "");
+    }
+
+    let signStatus = "正常";
+    if (normalized.includes("準時簽收")) signStatus = "準時簽收";
+    else if (normalized.includes("逾期簽收")) signStatus = "逾期簽收";
+    else if (normalized.includes("已簽收")) signStatus = "已簽收";
+
+    return {
+        success: true,
+        bulletin_id: bid,
+        title: title,
+        office: office,
+        date: dateStr,
+        doc_no: "無",
+        sign_status: signStatus,
+        attachment_name: attName,
+        is_restricted_attachment: isRestricted,
+        lines: lines,
+        raw_text: normalized
+    };
+}
+
+async function recognizeBulletinInBrowser(dataUrl, onStatus) {
+    if (onStatus) onStatus("去除表格框線並強化截圖解析度中...");
+    const grayUrl = await preprocessImageForOcr(dataUrl, 'grayscale');
+    const debugLogs = [];
+
+    // Stage 1: Fast & high-accuracy `eng` digit pass with PSM 11 (Sparse Text)
+    let engText = "";
+    let bid = "";
+    try {
+        const engWorker = await getOcrWorker('eng', onStatus);
+        if (onStatus) onStatus("高速辨識公告編號中 (稀疏文字模式)...");
+        await engWorker.setParameters({
+            tessedit_pageseg_mode: '11',
+            tessedit_char_whitelist: '',
+        });
+        const engRes = await engWorker.recognize(grayUrl);
+        engText = (engRes && engRes.data && engRes.data.text) || "";
+        debugLogs.push(`[eng-psm11] ${engText.replace(/\s+/g, ' ').slice(0, 120)}`);
+        bid = extractBulletinIdFromText(engText);
+
+        // Stage 1b: Retry eng with PSM 6 (Single Block) + digits-only whitelist on binarized image
+        if (!bid) {
+            if (onStatus) onStatus("純數字模式二次辨識公告編號...");
+            const binUrl = await preprocessImageForOcr(dataUrl, 'threshold');
+            await engWorker.setParameters({
+                tessedit_pageseg_mode: '6',
+                tessedit_char_whitelist: '0123456789:/-. ',
+            });
+            const binRes = await engWorker.recognize(binUrl);
+            const binText = (binRes && binRes.data && binRes.data.text) || "";
+            debugLogs.push(`[eng-num] ${binText.replace(/\s+/g, ' ').slice(0, 120)}`);
+            bid = extractBulletinIdFromText(binText);
+            if (binText) engText = `${engText}\n${binText}`;
+            await engWorker.setParameters({
+                tessedit_pageseg_mode: '11',
+                tessedit_char_whitelist: '',
+            });
+        }
+    } catch (e) {
+        debugLogs.push(`[eng-err] ${e && e.message ? e.message : String(e)}`);
+        console.warn("Fast eng OCR pass failed, falling back to chi_tra+eng:", e);
+    }
+
+    // In cloud backend mode (Vercel), once we have the 6-digit bulletin ID,
+    // /api/bulletin & /api/download will fetch official Chinese title/office/attachments directly!
+    if (bid && isCloudBackend) {
+        const parsed = parseClientOcrMetadata(engText, bid);
+        parsed.debug_logs = debugLogs;
+        return parsed;
+    }
+
+    // Stage 2: Full CJK + English pass (PSM 6) on border-stripped 3x upscaled image
+    try {
+        const chiWorker = await getOcrWorker('chi_tra+eng', onStatus);
+        if (onStatus) onStatus("進行繁體中文完整辨識中...");
+        await chiWorker.setParameters({ tessedit_pageseg_mode: '6' });
+        const chiRes = await chiWorker.recognize(grayUrl);
+        const chiText = (chiRes && chiRes.data && chiRes.data.text) || "";
+        debugLogs.push(`[chi-psm6] ${chiText.replace(/\s+/g, ' ').slice(0, 140)}`);
+        const combinedText = `${chiText}\n${engText}`;
+        const finalBid = bid || extractBulletinIdFromText(combinedText);
+        const parsed = parseClientOcrMetadata(combinedText, finalBid);
+        parsed.debug_logs = debugLogs;
+        return parsed;
+    } catch (e) {
+        debugLogs.push(`[chi-err] ${e && e.message ? e.message : String(e)}`);
+        if (bid) {
+            const parsed = parseClientOcrMetadata(engText, bid);
+            parsed.debug_logs = debugLogs;
+            return parsed;
+        }
+        const parsed = parseClientOcrMetadata(engText, "");
+        parsed.debug_logs = debugLogs;
+        return parsed;
+    }
+}
+
 // Client-side OCR via Tesseract.js (runs anywhere in browser)
 function runClientSideOcr(dataUrl) {
-    ocrStatusText.textContent = "載入瀏覽器繁體中文 OCR 引擎辨識中 (首次載入約需數秒)...";
+    ocrStatusText.textContent = "準備瀏覽器 OCR 辨識中...";
 
     if (typeof Tesseract === "undefined") {
         ocrLoading.classList.add("hidden");
@@ -788,88 +1174,11 @@ function runClientSideOcr(dataUrl) {
         return;
     }
 
-    Tesseract.recognize(dataUrl, 'chi_tra+eng', {
-        logger: m => {
-            if (m.status === 'recognizing text') {
-                ocrStatusText.textContent = `瀏覽器 OCR 辨識中... ${Math.round(m.progress * 100)}%`;
-            }
-        }
+    recognizeBulletinInBrowser(dataUrl, (msg) => {
+        if (ocrStatusText) ocrStatusText.textContent = msg;
     })
-    .then(result => {
+    .then(data => {
         ocrLoading.classList.add("hidden");
-        const fullText = result.data.text || "";
-        const lines = fullText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-
-        // Smart client-side extraction
-        let bid = "";
-        for (const l of lines) {
-            const clean = l.replace(/\s+/g, "");
-            if (clean.includes("公告編號") || clean.includes("編號")) {
-                const m = clean.match(/\d{5,7}/);
-                if (m) { bid = m[0]; break; }
-            }
-        }
-        if (!bid) {
-            for (const l of lines) {
-                const m = l.replace(/\s+/g, "").match(/(?:^|[^\d])([1-3]\d{5})(?:[^\d]|$)/);
-                if (m) { bid = m[1]; break; }
-            }
-        }
-
-        // Title candidates
-        let titleParts = [];
-        for (const l of lines) {
-            const c = l.replace(/\s+/g, "");
-            if (c.includes("附件") || c.includes("限簽收") || /\.(pdf|docx?|xlsx?|odt|zip|rar)/i.test(c)) continue;
-            if (c.includes("公告標題") || c.startsWith("請各校") || (c.includes("學年度") && c.length > 10)) {
-                titleParts.push(l.replace(/公告標題[：:]*/, "").trim());
-            }
-        }
-        const title = titleParts.join(" ").replace(/\s+/g, "") || "";
-
-        // Office
-        let office = "";
-        for (const l of lines) {
-            const c = l.replace(/\s+/g, "");
-            if (c.includes("公佈單位") || c.includes("公告單位") || c.includes("公布單位")) {
-                office = l.replace(/.*公[佈布告]單位[.:：\s]*/, "").replace(/\s+/g, "").trim();
-            }
-        }
-
-        // Date
-        let dateStr = "";
-        for (const l of lines) {
-            const m = l.replace(/\s+/g, "").match(/(\d{4}\/\d{1,2}\/\d{1,2}.*?\d{1,2}:\d{1,2})/);
-            if (m) { dateStr = m[1]; break; }
-        }
-
-        // Attachment & Restricted check
-        const isRestricted = fullText.includes("限簽收");
-        let attName = "";
-        const mFn = fullText.replace(/\s+/g, "").match(/([^\s：:]+?[\.\~](?:pdf|docx?|xlsx?|odt|ods|zip|rar))/i);
-        if (mFn) {
-            attName = mFn[1].replace(/~/g, ".").replace("附件", "").replace("限簽收人員下載", "").replace("限簽收人員", "").replace(/^[：:]+/, "");
-        }
-
-        let signStatus = "正常";
-        if (fullText.includes("準時簽收")) signStatus = "準時簽收";
-        else if (fullText.includes("逾期簽收")) signStatus = "逾期簽收";
-        else if (fullText.includes("已簽收")) signStatus = "已簽收";
-
-        const data = {
-            success: true,
-            bulletin_id: bid,
-            title: title,
-            office: office,
-            date: dateStr,
-            doc_no: "無",
-            sign_status: signStatus,
-            attachment_name: attName,
-            is_restricted_attachment: isRestricted,
-            lines: lines,
-            raw_text: fullText
-        };
-
         applyOcrResults(data);
     })
     .catch(err => {
@@ -952,7 +1261,10 @@ function applyOcrResults(data) {
     } else {
         if (autoDownloadBadge) autoDownloadBadge.classList.add("hidden");
         if (ocrAttachmentStatus) {
-            ocrAttachmentStatus.innerHTML = `<span class="text-amber-700 font-medium">⚠️ 未能自動辨識出公告編號，請手動輸入編號後點擊下方下載</span>`;
+            const debugText = Array.isArray(data.debug_logs) && data.debug_logs.length
+                ? `<details class="mt-1 text-[11px] text-slate-500"><summary class="cursor-pointer underline">查看 OCR 診斷原文</summary><pre class="mt-1 p-2 bg-slate-100 rounded text-[10px] whitespace-pre-wrap break-all">${data.debug_logs.join('\n').replace(/</g, '&lt;')}</pre></details>`
+                : "";
+            ocrAttachmentStatus.innerHTML = `<span class="text-amber-700 font-medium">⚠️ 未能自動辨識出公告編號，請手動輸入編號後點擊下方下載</span>${debugText}`;
         }
         inputBulletinId.focus();
     }
@@ -1461,53 +1773,11 @@ function readFileAsBase64(file) {
 }
 
 function runClientOcrPromise(dataUrl) {
-    return new Promise((resolve) => {
-        if (typeof Tesseract === "undefined") {
-            resolve({ success: false, bulletin_id: "" });
-            return;
-        }
-        Tesseract.recognize(dataUrl, 'chi_tra+eng')
-            .then(result => {
-                const fullText = result.data.text || "";
-                const lines = fullText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-                let bid = "";
-                for (const l of lines) {
-                    const clean = l.replace(/\s+/g, "");
-                    if (clean.includes("公告編號") || clean.includes("編號")) {
-                        const m = clean.match(/\d{5,7}/);
-                        if (m) { bid = m[0]; break; }
-                    }
-                }
-                if (!bid) {
-                    for (const l of lines) {
-                        const m = l.replace(/\s+/g, "").match(/\b([1-3]\d{5})\b/);
-                        if (m) { bid = m[1]; break; }
-                    }
-                }
-                let titleParts = [];
-                for (const l of lines) {
-                    const c = l.replace(/\s+/g, "");
-                    if (c.includes("附件") || c.includes("限簽收") || /\.(pdf|docx?|xlsx?|odt|zip|rar)/i.test(c)) continue;
-                    if (c.includes("公告標題") || c.startsWith("請各校") || (c.includes("學年度") && c.length > 10)) {
-                        titleParts.push(l.replace(/公告標題[：:]*/, "").trim());
-                    }
-                }
-                resolve({
-                    success: true,
-                    bulletin_id: bid,
-                    title: titleParts.join(" ").replace(/\s+/g, "") || "",
-                    office: "",
-                    date: "",
-                    doc_no: "無",
-                    sign_status: "正常",
-                    attachment_name: "",
-                    is_restricted_attachment: fullText.includes("限簽收"),
-                    lines: lines,
-                    raw_text: fullText
-                });
-            })
-            .catch(() => resolve({ success: false, bulletin_id: "" }));
-    });
+    if (typeof Tesseract === "undefined") {
+        return Promise.resolve({ success: false, bulletin_id: "" });
+    }
+    return recognizeBulletinInBrowser(dataUrl, null)
+        .catch(() => ({ success: false, bulletin_id: "" }));
 }
 
 function getStatusBadgeHtml(item) {
