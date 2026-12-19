@@ -14,6 +14,11 @@ const envNoticeBanner = document.getElementById("envNoticeBanner");
 const envLabel = document.getElementById("envLabel");
 const envDetails = document.getElementById("envDetails");
 const loginBadge = document.getElementById("loginBadge");
+const cloudFolderBar = document.getElementById("cloudFolderBar");
+const cloudFolderStatusText = document.getElementById("cloudFolderStatusText");
+const btnPickCloudFolder = document.getElementById("btnPickCloudFolder");
+const btnReauthCloudFolder = document.getElementById("btnReauthCloudFolder");
+const btnClearCloudFolder = document.getElementById("btnClearCloudFolder");
 
 const dropZone = document.getElementById("dropZone");
 const fileInput = document.getElementById("fileInput");
@@ -123,6 +128,7 @@ const btnDownloadBatchZip = document.getElementById("btnDownloadBatchZip");
 document.addEventListener("DOMContentLoaded", () => {
     detectEnvironment();
     setupEventListeners();
+    initCloudLocalFolderPicker();
 });
 
 function getApiUrl(endpoint) {
@@ -156,12 +162,13 @@ function detectEnvironment() {
             if (isCloudBackend) {
                 runtimeModeBadge.textContent = "雲端全功能模式 (Vercel)";
                 runtimeModeBadge.className = "px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-100 text-blue-800";
-                envDetails.textContent = "已連線雲端伺服器 • 支援在線自動下載官方附檔並打包 ZIP";
+                envDetails.textContent = "已連線雲端伺服器 • 支援在線自動下載官方附檔並歸檔";
                 folderPathBlock.classList.add("hidden");
                 localConfigSection.classList.add("hidden");
-                btnDownloadText.textContent = "雲端抓取附件並打包 ZIP";
+                btnDownloadText.textContent = "雲端抓取附件並歸檔";
                 loginBadge.textContent = "雲端服務在線";
                 loginBadge.className = "inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-blue-100 text-blue-800";
+                updateCloudFolderBarUI();
             } else {
                 const isFileProto = (window.location.protocol === 'file:');
                 runtimeModeBadge.textContent = isFileProto ? "本機伺服器已連線 (file:// 檢視)" : "本機原生模式";
@@ -204,7 +211,264 @@ function detectEnvironment() {
             btnDownloadText.textContent = "打包下載簽收摘要包 (ZIP)";
             loginBadge.textContent = isFileProto ? "本機離線" : "純前端免安裝";
             loginBadge.className = "inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-amber-100 text-amber-700";
+            updateCloudFolderBarUI();
         });
+}
+
+// ==================== Cloud Direct Local Folder Writer (File System Access API) ====================
+const FS_DB_NAME = "tainan_bulletin_fs_db_v1";
+const FS_STORE_NAME = "handles";
+const FS_HANDLE_KEY = "archive_dir_handle";
+
+let cloudDirHandle = null;
+let cloudDirPermission = "none"; // 'none' | 'prompt' | 'granted'
+let lastSavedSubDirHandle = null;
+let lastSavedBulletinId = null;
+
+function isFileSystemAccessSupported() {
+    return typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
+}
+
+function openFsDb() {
+    return new Promise((resolve, reject) => {
+        if (!("indexedDB" in window)) {
+            reject(new Error("IndexedDB unavailable"));
+            return;
+        }
+        const req = indexedDB.open(FS_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(FS_STORE_NAME)) {
+                db.createObjectStore(FS_STORE_NAME);
+            }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+}
+
+async function saveDirHandleToDb(handle) {
+    try {
+        const db = await openFsDb();
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction(FS_STORE_NAME, "readwrite");
+            tx.objectStore(FS_STORE_NAME).put(handle, FS_HANDLE_KEY);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    } catch (e) {
+        console.warn("Save dir handle to IndexedDB skipped:", e);
+    }
+}
+
+async function loadDirHandleFromDb() {
+    try {
+        const db = await openFsDb();
+        return await new Promise((resolve, reject) => {
+            const tx = db.transaction(FS_STORE_NAME, "readonly");
+            const req = tx.objectStore(FS_STORE_NAME).get(FS_HANDLE_KEY);
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => reject(req.error);
+        });
+    } catch {
+        return null;
+    }
+}
+
+async function clearDirHandleFromDb() {
+    try {
+        const db = await openFsDb();
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction(FS_STORE_NAME, "readwrite");
+            tx.objectStore(FS_STORE_NAME).delete(FS_HANDLE_KEY);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    } catch {
+        // ignore
+    }
+}
+
+function sanitizeFsSegment(name, fallback = "未命名") {
+    const cleaned = String(name || "")
+        .replace(/[\\/*?:"<>|\u0000-\u001F]/g, "_")
+        .replace(/[. ]+$/g, "")
+        .trim();
+    return cleaned || fallback;
+}
+
+async function queryCloudDirPermission(handle) {
+    if (!handle || typeof handle.queryPermission !== "function") return "none";
+    try {
+        const permState = await handle.queryPermission({ mode: "readwrite" });
+        return permState === "granted" ? "granted" : "prompt";
+    } catch {
+        return "prompt";
+    }
+}
+
+function updateCloudFolderBarUI() {
+    if (!cloudFolderBar) return;
+    const shouldShow = isFileSystemAccessSupported() && (isCloudBackend || !isServerMode);
+    if (!shouldShow) {
+        cloudFolderBar.classList.add("hidden");
+        return;
+    }
+    cloudFolderBar.classList.remove("hidden");
+
+    if (!cloudDirHandle) {
+        cloudFolderStatusText.innerHTML = `尚未指定（目前下載為 ZIP；指定後將<strong>自動建子資料夾並直接寫入全部附檔</strong>）`;
+        btnPickCloudFolder.textContent = "選擇本機資料夾";
+        btnReauthCloudFolder.classList.add("hidden");
+        btnClearCloudFolder.classList.add("hidden");
+        return;
+    }
+
+    const dirName = cloudDirHandle.name || "已選資料夾";
+    btnClearCloudFolder.classList.remove("hidden");
+    btnPickCloudFolder.textContent = "更換資料夾";
+
+    if (cloudDirPermission === "granted") {
+        cloudFolderStatusText.innerHTML = `<span class="inline-flex items-center px-2 py-0.5 rounded bg-emerald-200/80 text-emerald-950 font-bold mr-1">${dirName}</span>下載時自動建立 <code class="text-[11px] bg-white/80 px-1 rounded">[編號] 標題</code> 子資料夾直接寫入（免解壓）`;
+        btnReauthCloudFolder.classList.add("hidden");
+    } else {
+        cloudFolderStatusText.innerHTML = `已記憶資料夾 <span class="inline-flex items-center px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold mx-1">${dirName}</span>（重新開啟瀏覽器需點右側按鈕授權寫入）`;
+        btnReauthCloudFolder.classList.remove("hidden");
+    }
+}
+
+async function initCloudLocalFolderPicker() {
+    if (!isFileSystemAccessSupported()) return;
+
+    if (btnPickCloudFolder) {
+        btnPickCloudFolder.addEventListener("click", async () => {
+            try {
+                const handle = await window.showDirectoryPicker({
+                    id: "tainan_bulletin_archive",
+                    mode: "readwrite"
+                });
+                cloudDirHandle = handle;
+                cloudDirPermission = await queryCloudDirPermission(handle);
+                if (cloudDirPermission !== "granted" && typeof handle.requestPermission === "function") {
+                    const req = await handle.requestPermission({ mode: "readwrite" });
+                    cloudDirPermission = req === "granted" ? "granted" : "prompt";
+                }
+                await saveDirHandleToDb(handle);
+                updateCloudFolderBarUI();
+            } catch (err) {
+                if (err && err.name === "AbortError") return;
+                alert("無法選取本機資料夾：" + (err && err.message ? err.message : err) + "\n（若在 iframe 中受限，可點右上角「新分頁開啟」後再選取）");
+            }
+        });
+    }
+
+    if (btnReauthCloudFolder) {
+        btnReauthCloudFolder.addEventListener("click", async () => {
+            if (!cloudDirHandle) return;
+            try {
+                const res = await cloudDirHandle.requestPermission({ mode: "readwrite" });
+                cloudDirPermission = res === "granted" ? "granted" : "prompt";
+                updateCloudFolderBarUI();
+            } catch (err) {
+                if (err && err.name !== "AbortError") {
+                    alert("資料夾授權失敗，請改點「更換資料夾」重新選取。");
+                }
+            }
+        });
+    }
+
+    if (btnClearCloudFolder) {
+        btnClearCloudFolder.addEventListener("click", async () => {
+            cloudDirHandle = null;
+            cloudDirPermission = "none";
+            lastSavedSubDirHandle = null;
+            await clearDirHandleFromDb();
+            updateCloudFolderBarUI();
+        });
+    }
+
+    const saved = await loadDirHandleFromDb();
+    if (saved) {
+        cloudDirHandle = saved;
+        cloudDirPermission = await queryCloudDirPermission(saved);
+    }
+    updateCloudFolderBarUI();
+}
+
+function base64ToUint8Array(b64) {
+    const byteCharacters = atob(b64);
+    const byteArray = new Uint8Array(byteCharacters.length);
+    for (let i = 0; i < byteCharacters.length; i++) {
+        byteArray[i] = byteCharacters.charCodeAt(i);
+    }
+    return byteArray;
+}
+
+async function saveZipBlobToLocalDirectory(zipBlob, folderName, bulletinId) {
+    if (!cloudDirHandle || typeof JSZip === "undefined") {
+        return { savedToFolder: false };
+    }
+
+    cloudDirPermission = await queryCloudDirPermission(cloudDirHandle);
+    if (cloudDirPermission !== "granted") {
+        try {
+            const req = await cloudDirHandle.requestPermission({ mode: "readwrite" });
+            cloudDirPermission = req === "granted" ? "granted" : "prompt";
+        } catch {
+            cloudDirPermission = "prompt";
+        }
+        updateCloudFolderBarUI();
+        if (cloudDirPermission !== "granted") {
+            return { savedToFolder: false, needsReauth: true };
+        }
+    }
+
+    const safeSubName = sanitizeFsSegment(folderName, `[${bulletinId}]_公告歸檔`).slice(0, 80);
+    const subDir = await cloudDirHandle.getDirectoryHandle(safeSubName, { create: true });
+
+    const zip = await JSZip.loadAsync(zipBlob);
+    const entries = Object.values(zip.files).filter(f => !f.dir);
+
+    let commonPrefix = "";
+    if (entries.length > 0) {
+        const firstSlash = entries[0].name.indexOf("/");
+        if (firstSlash > 0) {
+            const candidate = entries[0].name.slice(0, firstSlash + 1);
+            if (entries.every(e => e.name.startsWith(candidate))) {
+                commonPrefix = candidate;
+            }
+        }
+    }
+
+    let writtenCount = 0;
+    for (const entry of entries) {
+        const relPath = commonPrefix ? entry.name.slice(commonPrefix.length) : entry.name;
+        const parts = relPath.split("/").filter(Boolean).map(p => sanitizeFsSegment(p, "file"));
+        if (parts.length === 0) continue;
+
+        let targetDir = subDir;
+        for (let i = 0; i < parts.length - 1; i++) {
+            targetDir = await targetDir.getDirectoryHandle(parts[i], { create: true });
+        }
+        const fileName = parts[parts.length - 1];
+        const fileData = await entry.async("uint8array");
+        const fh = await targetDir.getFileHandle(fileName, { create: true });
+        const writable = await fh.createWritable();
+        await writable.write(fileData);
+        await writable.close();
+        writtenCount++;
+    }
+
+    lastSavedSubDirHandle = subDir;
+    lastSavedBulletinId = String(bulletinId || "");
+
+    return {
+        savedToFolder: true,
+        rootName: cloudDirHandle.name || "已選資料夾",
+        subFolderName: safeSubName,
+        displayPath: `${cloudDirHandle.name || "已選資料夾"}\\${safeSubName}`,
+        writtenCount
+    };
 }
 
 function updateAuthUI(auth) {
@@ -1330,16 +1594,36 @@ function startDownloadProcess() {
                 return;
             }
 
-            // If cloud backend returned zip base64, auto download zip
+            // If cloud backend returned zip base64, write directly to chosen local folder (if authorized) or download ZIP
             if (data.zip_base64) {
-                const byteCharacters = atob(data.zip_base64);
-                const byteNumbers = new Array(byteCharacters.length);
-                for (let i = 0; i < byteCharacters.length; i++) {
-                    byteNumbers[i] = byteCharacters.charCodeAt(i);
-                }
-                const byteArray = new Uint8Array(byteNumbers);
+                const byteArray = base64ToUint8Array(data.zip_base64);
                 const blob = new Blob([byteArray], { type: "application/zip" });
-                saveAs(blob, data.zip_filename || `[${bid}]_公告歸檔.zip`);
+                const zipName = data.zip_filename || `[${bid}]_公告歸檔.zip`;
+                data.zipBlob = blob;
+                data.zipFileName = zipName;
+
+                const targetFolderName = data.folder_name || zipName.replace(/\.zip$/i, "");
+                saveZipBlobToLocalDirectory(blob, targetFolderName, bid)
+                    .then(fsRes => {
+                        if (fsRes && fsRes.savedToFolder) {
+                            data.savedToLocalDir = true;
+                            data.folder_path = fsRes.displayPath;
+                            data.saved_root_name = fsRes.rootName;
+                            data.saved_sub_folder = fsRes.subFolderName;
+                        } else {
+                            saveAs(blob, zipName);
+                            if (fsRes && fsRes.needsReauth) {
+                                data.folder_reauth_hint = true;
+                            }
+                        }
+                        renderResult(data);
+                    })
+                    .catch(fsErr => {
+                        console.warn("Direct folder write failed, falling back to ZIP download:", fsErr);
+                        saveAs(blob, zipName);
+                        renderResult(data);
+                    });
+                return;
             }
 
             renderResult(data);
@@ -1424,15 +1708,28 @@ async function createClientSideZip(bid) {
         btnFetchAndDownload.disabled = false;
         downloadProgress.classList.add("hidden");
 
-        // Trigger immediate download
-        saveAs(content, zipFileName);
+        // Write directly to chosen local folder (if authorized) or trigger ZIP download
+        let savedDirect = false;
+        let displayPath = "已透過瀏覽器下載 ZIP 歸檔包至本機下載資料夾";
+        try {
+            const fsRes = await saveZipBlobToLocalDirectory(content, folderName, bid);
+            if (fsRes && fsRes.savedToFolder) {
+                savedDirect = true;
+                displayPath = fsRes.displayPath;
+            } else {
+                saveAs(content, zipFileName);
+            }
+        } catch {
+            saveAs(content, zipFileName);
+        }
 
         // Render Result Card
         renderResult({
             bulletin_id: bid,
             title: title,
             folder_name: folderName,
-            folder_path: "已透過瀏覽器下載 ZIP 歸檔包至本機下載資料夾",
+            folder_path: displayPath,
+            savedToLocalDir: savedDirect,
             downloaded_files: files,
             zipBlob: content,
             zipFileName: zipFileName,
@@ -1447,8 +1744,38 @@ async function createClientSideZip(bid) {
     }
 }
 
-function handleSupplementalFile(file, bulletinId) {
+async function handleSupplementalFile(file, bulletinId) {
     if (!file || !bulletinId) return;
+
+    // Cloud direct-folder mode: write supplemental attachment straight into the chosen local subfolder
+    if ((isCloudBackend || !isServerMode) && lastSavedSubDirHandle && lastSavedBulletinId === String(bulletinId)) {
+        try {
+            const safeName = sanitizeFsSegment(file.name, "補充附檔");
+            const fh = await lastSavedSubDirHandle.getFileHandle(safeName, { create: true });
+            const writable = await fh.createWritable();
+            await writable.write(await file.arrayBuffer());
+            await writable.close();
+
+            alert(`已成功將附檔【${safeName}】直接補入本機公告資料夾！`);
+            const fileDiv = document.createElement("div");
+            fileDiv.className = "flex items-center justify-between p-2.5 bg-emerald-50 border border-emerald-300 rounded-lg text-xs hover:bg-emerald-100/50 transition-colors shadow-sm";
+            fileDiv.innerHTML = `
+                <div class="flex items-center space-x-2 truncate pr-2">
+                    <svg class="w-4 h-4 text-emerald-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                    </svg>
+                    <span class="truncate font-bold text-emerald-900" title="${safeName}">${safeName} (已直接寫入資料夾)</span>
+                </div>
+                <span class="text-[11px] text-emerald-700 font-mono font-bold whitespace-nowrap">${formatBytes(file.size)}</span>
+            `;
+            downloadedFilesList.appendChild(fileDiv);
+            return;
+        } catch (err) {
+            alert("直接寫入補檔失敗：" + (err && err.message ? err.message : err));
+            return;
+        }
+    }
+
     const reader = new FileReader();
     reader.onload = (e) => {
         fetch(getApiUrl("/api/add-attachment"), {
@@ -1496,8 +1823,35 @@ function renderResult(data) {
     resultBulletinBadge.textContent = data.bulletin_id;
     resultFolderPath.value = data.folder_path || "";
 
-    if (data.isClientZip || data.is_cloud_download) {
-        resultTitleHeader.textContent = "ZIP 歸檔包已下載！";
+    if (data.savedToLocalDir) {
+        resultTitleHeader.textContent = "已直接解壓存入指定本機資料夾！";
+        if (folderPathBlock) folderPathBlock.classList.remove("hidden");
+        if (btnOpenFolder) {
+            btnOpenFolder.textContent = "複製資料夾名稱";
+            btnOpenFolder.title = "因瀏覽器安全限制無法直接彈出檔案總管，可複製子資料夾名稱方便搜尋";
+            btnOpenFolder.onclick = () => {
+                const copyText = data.saved_sub_folder || data.folder_path || "";
+                if (navigator.clipboard && copyText) {
+                    navigator.clipboard.writeText(copyText).then(() => {
+                        btnOpenFolder.textContent = "已複製！";
+                        setTimeout(() => { btnOpenFolder.textContent = "複製資料夾名稱"; }, 1800);
+                    }).catch(() => alert("已存入資料夾：" + data.folder_path));
+                } else {
+                    alert("已存入資料夾：" + data.folder_path);
+                }
+            };
+        }
+        btnDownloadZip.onclick = () => {
+            if (data.zipBlob) saveAs(data.zipBlob, data.zipFileName);
+            else if (data.bulletin_id) {
+                window.location.href = getApiUrl(`/api/zip/${data.bulletin_id}`);
+            }
+        };
+    } else if (data.isClientZip || data.is_cloud_download) {
+        resultTitleHeader.textContent = data.folder_reauth_hint
+            ? "ZIP 已下載（請先點上方「授權啟用寫入」以直存資料夾）"
+            : "ZIP 歸檔包已下載！";
+        if (folderPathBlock) folderPathBlock.classList.add("hidden");
         btnDownloadZip.onclick = () => {
             if (data.zipBlob) saveAs(data.zipBlob, data.zipFileName);
             else if (data.bulletin_id) {
@@ -1506,6 +1860,11 @@ function renderResult(data) {
         };
     } else {
         resultTitleHeader.textContent = "歸檔完成！資料夾已自動建置";
+        if (folderPathBlock) folderPathBlock.classList.remove("hidden");
+        if (btnOpenFolder) {
+            btnOpenFolder.textContent = "開啟資料夾";
+            btnOpenFolder.onclick = null;
+        }
         btnDownloadZip.onclick = null;
         btnDownloadZip.href = getApiUrl(`/api/zip/${data.bulletin_id}`);
     }
@@ -1974,7 +2333,7 @@ async function startBatchProcess(files) {
 
             // 2. Run OCR
             let ocrRes = null;
-            if (isServerMode) {
+            if (isServerMode && !isCloudBackend) {
                 const ocrResp = await fetch(getApiUrl("/api/ocr"), {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -2023,16 +2382,35 @@ async function startBatchProcess(files) {
                     item.downloaded_files = dlData.downloaded_files || [];
                     item.school_signer = dlData.school_signer || "";
 
+                    let savedDirNote = "";
+                    if (dlData.zip_base64) {
+                        const byteArray = base64ToUint8Array(dlData.zip_base64);
+                        const blob = new Blob([byteArray], { type: "application/zip" });
+                        const zipName = dlData.zip_filename || `[${item.bulletin_id}]_公告歸檔.zip`;
+                        const subName = dlData.folder_name || zipName.replace(/\.zip$/i, "");
+                        try {
+                            const fsRes = await saveZipBlobToLocalDirectory(blob, subName, item.bulletin_id);
+                            if (fsRes && fsRes.savedToFolder) {
+                                item.folder_path = fsRes.displayPath;
+                                savedDirNote = "・已直存資料夾";
+                            } else {
+                                saveAs(blob, zipName);
+                            }
+                        } catch {
+                            saveAs(blob, zipName);
+                        }
+                    }
+
                     if (dlData.is_restricted_attachment) {
                         item.status = 'restricted';
-                        item.statusText = `⚠️ 附檔受限 (${item.school_signer ? `簽收人：${item.school_signer}` : '限簽收人'})`;
+                        item.statusText = `⚠️ 附檔受限 (${item.school_signer ? `簽收人：${item.school_signer}` : '限簽收人'})${savedDirNote}`;
                     } else if (dlData.is_text_only) {
                         item.status = 'text_only';
-                        item.statusText = "ℹ️ 純文字公文";
+                        item.statusText = `ℹ️ 純文字公文${savedDirNote}`;
                     } else {
                         const attCount = item.downloaded_files.filter(f => f.type === "公告附件").length;
                         item.status = 'success';
-                        item.statusText = `✅ 完成 (${attCount} 個附檔)`;
+                        item.statusText = `✅ 完成 (${attCount} 個附檔)${savedDirNote}`;
                     }
                 } else {
                     item.status = 'error';

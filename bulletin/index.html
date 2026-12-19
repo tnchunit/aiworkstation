@@ -88,6 +88,28 @@
             </div>
         </div>
 
+        <!-- Cloud Local Archive Folder Bar (File System Access API, Chrome/Edge Desktop) -->
+        <div id="cloudFolderBar" class="hidden bg-emerald-50/80 border border-emerald-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-emerald-900">
+            <div class="flex items-center space-x-2 min-w-0">
+                <span class="text-base flex-shrink-0" aria-hidden="true">📂</span>
+                <div class="min-w-0">
+                    <span class="font-bold">本機歸檔資料夾：</span>
+                    <span id="cloudFolderStatusText" class="text-emerald-800">尚未指定（目前下載為 ZIP 壓縮檔）</span>
+                </div>
+            </div>
+            <div class="flex items-center flex-wrap gap-2 flex-shrink-0">
+                <button type="button" id="btnReauthCloudFolder" class="hidden px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg transition-colors shadow-sm">
+                    🔓 授權啟用寫入
+                </button>
+                <button type="button" id="btnPickCloudFolder" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg transition-colors shadow-sm">
+                    選擇本機資料夾
+                </button>
+                <button type="button" id="btnClearCloudFolder" class="hidden px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-600 border border-slate-300 font-medium rounded-lg transition-colors">
+                    改回下載 ZIP
+                </button>
+            </div>
+        </div>
+
         <!-- Step 1: Upload / Paste Section -->
         <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden transition-all">
             <div class="p-6">
