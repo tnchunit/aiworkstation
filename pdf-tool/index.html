@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF 合併、分割與 OCR 轉 Word 工具 — 本機離線拖曳即用</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./libs/pdf-lib.min.js"></script>
+  <script src="./libs/jszip.min.js"></script>
+  <script src="./libs/pdf.min.js"></script>
+  <script src="./libs/tesseract/tesseract.min.js"></script>
+  <script>
+    // On file:// protocol, Web Workers from local files are blocked by browser CORS.
+    // Loading pdf.worker.min.js into globalThis allows pdf.js to run cleanly offline.
+    if (window.location.protocol === 'file:') {
+      document.write('<script src="./libs/pdf.worker.min.js"><\/script>');
+    }
+  </script>
+</head>
+<body>
+  <!-- Full-window drag overlay -->
+  <div id="globalDropOverlay" class="global-drop-overlay hidden" aria-hidden="true">
+    <div class="global-drop-box">
+      <div class="drop-icon-lg">📄</div>
+      <div class="global-drop-title" id="globalDropTitle">放開滑鼠以加入 PDF 檔案</div>
+      <div class="global-drop-sub">支援多檔拖曳，所有處理皆在本機瀏覽器完成</div>
+    </div>
+  </div>
+
+  <!-- Top Navigation -->
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="8" y1="13" x2="16" y2="13"/>
+            <line x1="8" y1="17" x2="13" y2="17"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>PDF 合併・分割・轉 Word</h1>
+          <span class="privacy-pill" title="您的文件不會上傳至任何伺服器，全程僅於此瀏覽器本機處理">
+            <span class="dot"></span>本機離線處理・隱私安全
+          </span>
+        </div>
+      </div>
+
+      <nav class="mode-switcher" role="tablist" aria-label="功能模式">
+        <button type="button" class="mode-btn active" role="tab" aria-selected="true" data-mode="merge" id="tabMerge">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="8.5" y="14" width="7" height="7" rx="1"/><path d="M6.5 10v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/><line x1="12" y1="13" x2="12" y2="14"/></svg>
+          合併 PDF
+        </button>
+        <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="split" id="tabSplit">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+          分割 PDF
+        </button>
+        <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="ocr" id="tabOcr">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 13h6"/><path d="M9 17h4"/><path d="M9 9h1"/></svg>
+          PDF 轉 Word (OCR)
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- ==================== MERGE VIEW ==================== -->
+    <section id="mergeSection" class="workspace-section" role="tabpanel" aria-labelledby="tabMerge">
+      <!-- Empty Dropzone -->
+      <div id="mergeEmptyZone" class="dropzone" tabindex="0" role="button" aria-label="拖曳多個 PDF 檔案到此處或點擊選取">
+        <input type="file" id="mergeFileInput" accept="application/pdf,.pdf" multiple hidden />
+        <div class="dropzone-content">
+          <div class="dropzone-icon">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </div>
+          <h2>拖曳多個 PDF 到這裡開始合併</h2>
+          <p>支援一次拖曳多份檔案，放入後可自由拖曳調整先後順序、檢視縮圖或逐頁編排</p>
+          <div class="dropzone-actions">
+            <span class="btn btn-primary">選擇 PDF 檔案</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Populated Merge Workspace -->
+      <div id="mergeWorkspace" class="panel-layout hidden">
+        <div class="workspace-toolbar">
+          <div class="toolbar-left">
+            <div class="segmented-sm" role="group" aria-label="排序檢視方式">
+              <button type="button" class="seg-btn active" id="mergeViewFilesBtn" data-view="files">依檔案排序</button>
+              <button type="button" class="seg-btn" id="mergeViewPagesBtn" data-view="pages">逐頁細部編排</button>
+            </div>
+            <span class="toolbar-hint" id="mergeHint">直接拖曳卡片即可調整合併順序</span>
+          </div>
+          <div class="toolbar-right">
+            <button type="button" class="btn btn-ghost" id="mergeAddMoreBtn">+ 新增檔案</button>
+            <button type="button" class="btn btn-ghost" id="mergeReverseBtn" title="將目前順序前後顛倒">↕ 顛倒順序</button>
+            <button type="button" class="btn btn-ghost btn-danger-text" id="mergeClearBtn">清空</button>
+          </div>
+        </div>
+
+        <!-- File-level sortable list -->
+        <div id="mergeFileList" class="file-list"></div>
+
+        <!-- Page-level sortable grid -->
+        <div id="mergePageGrid" class="page-grid hidden"></div>
+
+        <!-- Sticky Action Bar -->
+        <div class="action-bar">
+          <div class="action-meta">
+            <div class="stat-line" id="mergeStats">共 0 個檔案・總計 0 頁</div>
+            <div class="filename-field">
+              <label for="mergeOutputName">輸出檔名</label>
+              <div class="filename-input-wrap">
+                <input type="text" id="mergeOutputName" value="合併文件" placeholder="請輸入檔名" />
+                <span class="ext-suffix">.pdf</span>
+              </div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-lg" id="mergeExportBtn">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            合併並下載 PDF
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SPLIT VIEW ==================== -->
+    <section id="splitSection" class="workspace-section hidden" role="tabpanel" aria-labelledby="tabSplit">
+      <!-- Empty Dropzone -->
+      <div id="splitEmptyZone" class="dropzone" tabindex="0" role="button" aria-label="拖曳 1 個 PDF 檔案到此處或點擊選取">
+        <input type="file" id="splitFileInput" accept="application/pdf,.pdf" hidden />
+        <div class="dropzone-content">
+          <div class="dropzone-icon">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>
+              <line x1="20" y1="4" x2="8.12" y2="15.88"/>
+              <line x1="14.47" y1="14.48" x2="20" y2="20"/>
+              <line x1="8.12" y1="8.12" x2="12" y2="12"/>
+            </svg>
+          </div>
+          <h2>拖曳 PDF 到這裡進行分割或抽出頁面</h2>
+          <p>提供逐頁縮圖預覽，可點選抽出頁面、在頁與頁之間直接點擊剪刀切分，或指定頁碼範圍分割</p>
+          <div class="dropzone-actions">
+            <span class="btn btn-primary">選擇 PDF 檔案</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Populated Split Workspace -->
+      <div id="splitWorkspace" class="split-layout hidden">
+        <!-- Source file header -->
+        <div class="split-file-banner">
+          <div class="split-file-info">
+            <span class="pdf-badge">PDF</span>
+            <div>
+              <div class="split-file-name" id="splitFileName">文件.pdf</div>
+              <div class="split-file-meta" id="splitFileMeta">共 0 頁・0 KB</div>
+            </div>
+          </div>
+          <div class="split-file-actions">
+            <button type="button" class="btn btn-ghost" id="splitReplaceBtn">更換 PDF</button>
+            <button type="button" class="btn btn-ghost btn-danger-text" id="splitClearBtn">移除</button>
+          </div>
+        </div>
+
+        <!-- Split Mode Controls -->
+        <div class="split-controls-card">
+          <div class="split-mode-tabs" role="tablist" aria-label="分割方式">
+            <button type="button" class="split-tab active" data-split-mode="extract">點選抽出頁面</button>
+            <button type="button" class="split-tab" data-split-mode="ranges">依範圍 / 剪刀切分</button>
+            <button type="button" class="split-tab" data-split-mode="fixed">每 N 頁分割</button>
+          </div>
+
+          <!-- Panel A: Extract selected pages -->
+          <div id="splitPanelExtract" class="split-mode-panel">
+            <div class="control-row">
+              <div class="quick-select-group">
+                <button type="button" class="chip-btn" id="selAllBtn">全選</button>
+                <button type="button" class="chip-btn" id="selNoneBtn">取消全選</button>
+                <button type="button" class="chip-btn" id="selInvertBtn">反選</button>
+                <button type="button" class="chip-btn" id="selOddBtn">奇數頁</button>
+                <button type="button" class="chip-btn" id="selEvenBtn">偶數頁</button>
+              </div>
+              <label class="checkbox-label">
+                <input type="checkbox" id="extractSeparateFiles" />
+                <span>將選取的每一頁各自存成獨立 PDF</span>
+              </label>
+            </div>
+            <p class="panel-tip">提示：直接點擊下方頁面縮圖選取（按住 <code>Shift</code> 可連續區間選取）。</p>
+          </div>
+
+          <!-- Panel B: Ranges / Cut points -->
+          <div id="splitPanelRanges" class="split-mode-panel hidden">
+            <div class="control-row">
+              <div class="range-input-group">
+                <label for="splitRangesInput">頁碼範圍（以逗號分隔不同輸出檔）</label>
+                <input type="text" id="splitRangesInput" placeholder="例如：1-2, 3  或  1, 2-4, 5" />
+              </div>
+              <button type="button" class="btn btn-ghost" id="splitAllSinglePresetBtn">全部拆成單頁</button>
+            </div>
+            <p class="panel-tip">提示：除了手動輸入範圍，您也可以直接點擊縮圖之間的 <strong>✂ 剪刀線</strong> 快速設定切分點！</p>
+            <div id="splitRangesPreview" class="ranges-preview"></div>
+          </div>
+
+          <!-- Panel C: Fixed N pages -->
+          <div id="splitPanelFixed" class="split-mode-panel hidden">
+            <div class="control-row">
+              <div class="fixed-input-group">
+                <label for="splitFixedN">每</label>
+                <input type="number" id="splitFixedN" min="1" value="1" />
+                <span>頁分割成一個獨立 PDF 檔案</span>
+              </div>
+              <div class="fixed-summary" id="splitFixedSummary"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Thumbnail Grid with optional Scissor Cutters -->
+        <div id="splitPageGrid" class="split-page-grid"></div>
+
+        <!-- Output results (individual quick downloads when multiple files generated) -->
+        <div id="splitResultBar" class="result-downloads hidden">
+          <div class="result-downloads-header">
+            <span id="splitResultTitle">已產生分割檔案</span>
+            <button type="button" class="btn btn-primary btn-sm" id="splitDownloadZipBtn">全部打包下載 (.zip)</button>
+          </div>
+          <div id="splitResultList" class="result-file-chips"></div>
+        </div>
+
+        <!-- Sticky Action Bar -->
+        <div class="action-bar">
+          <div class="action-meta">
+            <div class="stat-line" id="splitActionStats">請選擇要分割或抽出的頁面</div>
+            <div class="filename-field">
+              <label for="splitOutputPrefix">檔名前綴</label>
+              <div class="filename-input-wrap">
+                <input type="text" id="splitOutputPrefix" value="分割文件" placeholder="輸出檔名前綴" />
+              </div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-lg" id="splitExportBtn">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span id="splitExportBtnLabel">開始分割並下載</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== OCR TO WORD VIEW ==================== -->
+    <section id="ocrSection" class="workspace-section hidden" role="tabpanel" aria-labelledby="tabOcr">
+      <!-- Empty Dropzone -->
+      <div id="ocrEmptyZone" class="dropzone" tabindex="0" role="button" aria-label="拖曳 1 個 PDF 檔案到此處進行 OCR 轉 Word">
+        <input type="file" id="ocrFileInput" accept="application/pdf,.pdf" hidden />
+        <div class="dropzone-content">
+          <div class="dropzone-icon">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="9" y1="13" x2="15" y2="13"/>
+              <line x1="9" y1="17" x2="13" y2="17"/>
+            </svg>
+          </div>
+          <h2>拖曳 PDF 到這裡轉換為可編輯 Word 檔 (.docx)</h2>
+          <p>支援「智慧文字層提取」與「繁體中文 OCR 光學辨識」，轉出前可左右對照原檔直接修改文字，保留標題置中與段落對齊</p>
+          <div class="dropzone-actions">
+            <span class="btn btn-primary">選擇 PDF 檔案</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Populated OCR Workspace -->
+      <div id="ocrWorkspace" class="ocr-layout hidden">
+        <!-- Source file banner -->
+        <div class="split-file-banner">
+          <div class="split-file-info">
+            <span class="pdf-badge badge-word">DOCX</span>
+            <div>
+              <div class="split-file-name" id="ocrFileName">文件.pdf</div>
+              <div class="split-file-meta" id="ocrFileMeta">共 0 頁・0 KB</div>
+            </div>
+          </div>
+          <div class="split-file-actions">
+            <button type="button" class="btn btn-ghost" id="ocrReplaceBtn">更換 PDF</button>
+            <button type="button" class="btn btn-ghost btn-danger-text" id="ocrClearBtn">移除</button>
+          </div>
+        </div>
+
+        <!-- Optional file:// notice for offline OCR -->
+        <div id="ocrFileProtocolNotice" class="info-banner hidden">
+          💡 您目前以本機檔案（<code>file://</code>）開啟，文字型 PDF 可直接離線轉 Word；若要使用<strong>完全離線 OCR 影像辨識</strong>，請雙擊資料夾中的 <strong>啟動PDF工具.bat</strong>（本機瀏覽器開啟即免連網）。
+        </div>
+
+        <!-- OCR Settings Card -->
+        <div class="ocr-settings-card">
+          <div class="ocr-settings-grid">
+            <div class="setting-field">
+              <label for="ocrEngineMode">辨識模式</label>
+              <select id="ocrEngineMode" class="select-input">
+                <option value="smart" selected>智慧偵測（有文字直轉，掃描頁自動 OCR）</option>
+                <option value="force-ocr">強制 OCR 影像辨識（掃描檔／圖片型 PDF）</option>
+              </select>
+            </div>
+            <div class="setting-field">
+              <label for="ocrLangSelect">OCR 辨識語言</label>
+              <select id="ocrLangSelect" class="select-input">
+                <option value="chi_tra+eng" selected>繁體中文 + 英文</option>
+                <option value="chi_tra">僅繁體中文</option>
+                <option value="eng">僅英文</option>
+              </select>
+            </div>
+            <div class="setting-field">
+              <label for="ocrFontSelect">Word 預設字型</label>
+              <select id="ocrFontSelect" class="select-input">
+                <option value="標楷體" selected>標楷體（公文／表單標準）</option>
+                <option value="微軟正黑體">微軟正黑體</option>
+                <option value="新細明體">新細明體</option>
+              </select>
+            </div>
+            <div class="setting-field">
+              <label for="ocrPageRangeInput">轉換頁碼（選填）</label>
+              <input type="text" id="ocrPageRangeInput" class="text-input" placeholder="全部（例：1-3, 5）" />
+            </div>
+          </div>
+
+          <div class="ocr-settings-footer">
+            <label class="checkbox-label">
+              <input type="checkbox" id="ocrInsertPageBreak" checked />
+              <span>每頁結尾插入 Word 分頁符號</span>
+            </label>
+            <div class="ocr-run-actions">
+              <button type="button" class="btn btn-ghost btn-danger-text hidden" id="ocrCancelBtn">中止</button>
+              <button type="button" class="btn btn-primary" id="ocrStartBtn">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                開始辨識轉換
+              </button>
+            </div>
+          </div>
+
+          <!-- Progress Bar -->
+          <div id="ocrProgressWrap" class="ocr-progress-wrap hidden">
+            <div class="ocr-progress-track">
+              <div id="ocrProgressBar" class="ocr-progress-fill" style="width: 0%;"></div>
+            </div>
+            <div id="ocrProgressLabel" class="ocr-progress-label">準備中…</div>
+          </div>
+        </div>
+
+        <!-- Side-by-side Editable Results -->
+        <div id="ocrResultsContainer" class="ocr-results-list"></div>
+
+        <!-- Sticky Action Bar -->
+        <div class="action-bar">
+          <div class="action-meta">
+            <div class="stat-line" id="ocrActionStats">請先載入 PDF 檔案</div>
+            <div class="filename-field">
+              <label for="ocrOutputName">Word 檔名</label>
+              <div class="filename-input-wrap">
+                <input type="text" id="ocrOutputName" value="轉換文件" placeholder="請輸入檔名" />
+                <span class="ext-suffix">.docx</span>
+              </div>
+            </div>
+          </div>
+          <div class="ocr-export-btns">
+            <button type="button" class="btn btn-ghost" id="ocrDownloadTxtBtn" disabled>下載純文字 (.txt)</button>
+            <button type="button" class="btn btn-primary btn-lg" id="ocrDownloadDocxBtn" disabled>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              下載 Word 檔 (.docx)
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Page Lightbox Preview Modal -->
+  <div id="previewModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="previewModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div class="modal-title" id="previewModalTitle">頁面預覽</div>
+        <div class="modal-tools">
+          <button type="button" class="btn btn-ghost btn-sm" id="previewPrevBtn">← 上一頁</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="previewNextBtn">下一頁 →</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="previewCloseBtn" aria-label="關閉預覽">✕ 關閉</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <canvas id="previewCanvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="./ocr-word.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
