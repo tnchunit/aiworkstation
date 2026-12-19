@@ -1,0 +1,18 @@
+# 機密與本機設定（絕對不可上傳至公開倉庫）
+config.json
+.env
+.env.*
+*.cookie
+
+# 本機下載與暫存資料夾
+downloads/
+.temp/
+__pycache__/
+*.pyc
+*.pyo
+
+# 打包檔與系統雜檔
+*.zip
+.DS_Store
+Thumbs.db
+.vercel/

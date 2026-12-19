@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>公務常用工具整合站</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Cpath d='M8 11h16M8 16h11M8 21h14' stroke='%2338bdf8' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="hub-shell">
+    <!-- Top Unified Navigation Bar -->
+    <header class="hub-header">
+      <div class="hub-brand" title="公務常用工具整合站">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5" />
+            <rect x="14" y="3" width="7" height="7" rx="1.5" />
+            <rect x="3" y="14" width="7" height="7" rx="1.5" />
+            <rect x="14" y="14" width="7" height="7" rx="1.5" />
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <span class="brand-title">公務工具整合站</span>
+          <span class="brand-badge" id="hubModeBadge" title="目前執行模式">本機模式</span>
+        </div>
+      </div>
+
+      <!-- Tool Tabs -->
+      <nav class="tool-tabs" id="toolTabs" role="tablist" aria-label="常用公務工具"></nav>
+
+      <!-- Right Controls -->
+      <div class="hub-actions">
+        <button type="button" class="action-btn mode-switch-btn hidden" id="bulletinModeBtn" title="切換教育公告助手連線來源（雲端 Vercel / 本機 8088）">
+          <span id="bulletinModeLabel">☁ 雲端</span>
+        </button>
+
+        <button type="button" class="action-btn" id="splitToggleBtn" title="切換雙工具並排檢視 (Alt+S)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <line x1="12" y1="4" x2="12" y2="20" />
+          </svg>
+          <span class="action-label">並排</span>
+        </button>
+
+        <button type="button" class="action-btn icon-only" id="reloadActiveBtn" title="重新整理目前工具 (Alt+R)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10" />
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+          </svg>
+        </button>
+
+        <button type="button" class="action-btn icon-only" id="openExternalBtn" title="在新分頁開啟目前工具">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+        </button>
+
+        <button type="button" class="action-btn icon-only" id="manageToolsBtn" title="管理工具清單與網址設定">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Split Mode Sub-toolbar (shown only in split mode) -->
+    <div class="split-bar hidden" id="splitBar">
+      <div class="split-bar-group">
+        <span class="split-tag">左側視窗</span>
+        <select id="splitLeftSelect" class="split-select" aria-label="選擇左側工具"></select>
+        <button type="button" class="mini-btn" id="splitReloadLeft" title="重新整理左側">↻</button>
+      </div>
+      <div class="split-bar-center">
+        <button type="button" class="mini-btn" id="splitSwapBtn" title="左右互換">⇄ 互換</button>
+        <button type="button" class="mini-btn" id="splitResetRatioBtn" title="恢復 50/50 寬度">1:1</button>
+      </div>
+      <div class="split-bar-group">
+        <span class="split-tag">右側視窗</span>
+        <select id="splitRightSelect" class="split-select" aria-label="選擇右側工具"></select>
+        <button type="button" class="mini-btn" id="splitReloadRight" title="重新整理右側">↻</button>
+      </div>
+    </div>
+
+    <!-- Main Workspace Stage (Persistent iframes) -->
+    <main class="hub-stage" id="hubStage">
+      <div class="split-resizer hidden" id="splitResizer" title="左右拖曳調整分割寬度"></div>
+    </main>
+  </div>
+
+  <!-- Tool Management Modal -->
+  <div class="modal-backdrop hidden" id="manageModal" role="dialog" aria-modal="true" aria-labelledby="manageModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="manageModalTitle">管理常用公務工具</h2>
+          <p class="modal-sub">可自訂新增其他常用網址，或調整現有工具名稱與路徑</p>
+        </div>
+        <button type="button" class="modal-close" id="closeManageModal" aria-label="關閉">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="bulletin-mode-panel">
+          <div class="bulletin-mode-head">
+            <div>
+              <h3>教育公告助手連線模式</h3>
+              <p class="panel-sub">在辦公室可用本機 8088（WinRT 極速 OCR＋自動存硬碟）；在外或手機用雲端 Vercel（自動打包 ZIP）</p>
+            </div>
+          </div>
+          <div class="mode-pills" id="bulletinModePills" role="radiogroup" aria-label="教育公告助手連線模式">
+            <button type="button" class="mode-pill" data-bmode="auto">自動偵測</button>
+            <button type="button" class="mode-pill" data-bmode="cloud">☁ 雲端模式 (Vercel)</button>
+            <button type="button" class="mode-pill" data-bmode="local">💻 本機模式 (8088)</button>
+          </div>
+          <div class="form-field" style="margin-top: 10px;">
+            <label for="cloudBulletinUrlInput">自訂雲端公告助手網址（選填：若透過 Vercel 部署本整合站則留空即可）</label>
+            <div class="inline-url-row">
+              <input type="text" id="cloudBulletinUrlInput" placeholder="例如：https://你的專案.vercel.app/bulletin/index.html" />
+              <button type="button" class="btn-secondary" id="saveCloudUrlBtn">儲存網址</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="tool-manage-list" id="toolManageList"></div>
+
+        <form class="add-tool-form" id="addToolForm">
+          <h3>新增自訂工具</h3>
+          <div class="form-row">
+            <div class="form-field">
+              <label for="newToolName">工具名稱</label>
+              <input type="text" id="newToolName" placeholder="例如：校務行政系統" required maxlength="24" />
+            </div>
+            <div class="form-field form-field-wide">
+              <label for="newToolUrl">網址 (URL)</label>
+              <input type="text" id="newToolUrl" placeholder="https://... 或 http://localhost:..." required />
+            </div>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn-primary">+ 加入工具列</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-ghost-danger" id="resetDefaultToolsBtn">恢復預設 3 個工具</button>
+        <div class="shortcut-hint">快捷鍵：Alt+1~9 切換工具 ・ Alt+S 並排 ・ Alt+R 重整</div>
+        <button type="button" class="btn-secondary" id="doneManageModal">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

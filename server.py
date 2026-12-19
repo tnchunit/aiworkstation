@@ -1,0 +1,309 @@
+import json
+import mimetypes
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+PORT = int(os.environ.get("HUB_PORT", "8090"))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+AGY_ROOT = os.path.dirname(BASE_DIR)
+
+EXTERNAL_PDF_TOOL_DIR = os.path.join(AGY_ROOT, "20261214 pdf", "pdf-tool")
+BUNDLED_PDF_TOOL_DIR = os.path.join(BASE_DIR, "pdf-tool")
+PDF_TOOL_DIR = (
+    EXTERNAL_PDF_TOOL_DIR
+    if os.path.isfile(os.path.join(EXTERNAL_PDF_TOOL_DIR, "index.html"))
+    else BUNDLED_PDF_TOOL_DIR
+)
+BULLETIN_DIR = os.path.join(AGY_ROOT, "20260913")
+BULLETIN_SERVER = os.path.join(BULLETIN_DIR, "server.py")
+BULLETIN_PORT = 8088
+BULLETIN_URL = f"http://localhost:{BULLETIN_PORT}/"
+
+EXTRA_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".wasm": "application/wasm",
+    ".gz": "application/octet-stream",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+}
+
+
+def is_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def is_hub_already_running(port: int) -> bool:
+    if not is_port_open(port):
+        return False
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/api/hub/status", timeout=1.0
+        ) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return bool(data.get("hub"))
+    except Exception:
+        return False
+
+
+def start_bulletin_server(wait_seconds: float = 6.0) -> tuple[bool, str]:
+    if is_port_open(BULLETIN_PORT):
+        return True, "臺南市教育公告助手伺服器已在執行中"
+
+    if not os.path.isfile(BULLETIN_SERVER):
+        return False, f"找不到公告助手伺服器檔案：{BULLETIN_SERVER}"
+
+    try:
+        kwargs = {
+            "cwd": BULLETIN_DIR,
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if sys.platform == "win32":
+            CREATE_NEW_PROCESS_GROUP = 0x00000200
+            CREATE_NO_WINDOW = 0x08000000
+            kwargs["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+
+        subprocess.Popen([sys.executable, BULLETIN_SERVER], **kwargs)
+    except Exception as exc:
+        return False, f"啟動公告助手伺服器失敗：{exc}"
+
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        if is_port_open(BULLETIN_PORT, timeout=0.35):
+            return True, "臺南市教育公告助手伺服器已啟動"
+        time.sleep(0.25)
+
+    return False, "已送出啟動指令，但 8088 連接埠尚未回應，請稍後重試"
+
+
+def safe_resolve(root_dir: str, rel_path: str) -> str | None:
+    rel_path = urllib.parse.unquote(rel_path).lstrip("/\\")
+    if not rel_path:
+        rel_path = "index.html"
+    root_real = os.path.realpath(root_dir)
+    target_real = os.path.realpath(os.path.join(root_real, rel_path))
+    if target_real == root_real or target_real.startswith(root_real + os.sep):
+        if os.path.isdir(target_real):
+            target_real = os.path.join(target_real, "index.html")
+        if os.path.isfile(target_real):
+            return target_real
+    return None
+
+
+def guess_content_type(file_path: str) -> str:
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext in EXTRA_MIME_TYPES:
+        return EXTRA_MIME_TYPES[ext]
+    mime, _ = mimetypes.guess_type(file_path)
+    return mime or "application/octet-stream"
+
+
+class HubRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):
+        sys.stderr.write(f"[Hub {self.log_date_time_string()}] {format % args}\n")
+
+    def _send_json(self, payload: dict, status: int = 200):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_file(self, file_path: str, head_only: bool = False):
+        try:
+            file_size = os.path.getsize(file_path)
+            content_type = guess_content_type(file_path)
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(file_size))
+            ext = os.path.splitext(file_path)[1].lower()
+            if ext in (".gz", ".wasm"):
+                self.send_header("Cache-Control", "public, max-age=86400")
+            else:
+                self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            if not head_only:
+                with open(file_path, "rb") as fh:
+                    while True:
+                        chunk = fh.read(65536)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+        except BrokenPipeError:
+            pass
+        except ConnectionAbortedError:
+            pass
+        except Exception as exc:
+            self._send_json({"error": str(exc)}, status=500)
+
+    def _send_not_found(self, message: str = "Not Found"):
+        body = message.encode("utf-8")
+        self.send_response(404)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_HEAD(self):
+        self._handle_get(head_only=True)
+
+    def do_GET(self):
+        self._handle_get(head_only=False)
+
+    def _handle_get(self, head_only: bool = False):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/hub/status":
+            self._send_json(
+                {
+                    "hub": True,
+                    "port": PORT,
+                    "bulletin_url": BULLETIN_URL,
+                    "bulletin_online": is_port_open(BULLETIN_PORT),
+                    "bulletin_server_exists": os.path.isfile(BULLETIN_SERVER),
+                    "pdf_tool_available": os.path.isfile(
+                        os.path.join(PDF_TOOL_DIR, "index.html")
+                    ),
+                    "pdf_tool_url": "/pdf-tool/index.html",
+                }
+            )
+            return
+
+        if path == "/pdf-tool":
+            self.send_response(302)
+            self.send_header("Location", "/pdf-tool/index.html")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        if path == "/bulletin":
+            self.send_response(302)
+            self.send_header("Location", "/bulletin/index.html")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        if path.startswith("/pdf-tool/"):
+            rel = path[len("/pdf-tool/") :]
+            target = safe_resolve(PDF_TOOL_DIR, rel) or safe_resolve(
+                BUNDLED_PDF_TOOL_DIR, rel
+            )
+            if target:
+                self._send_file(target, head_only=head_only)
+            else:
+                self._send_not_found(f"找不到 PDF 工具檔案：{rel}")
+            return
+
+        # Prevent serving backend source files or local secrets directly
+        blocked_paths = {
+            "/server.py",
+            "/bulletin_client.py",
+            "/requirements.txt",
+            "/vercel.json",
+            "/config.json",
+            "/啟動公務工具網站.bat",
+        }
+        if path in blocked_paths or path.startswith("/api/index.py"):
+            self._send_not_found("Not Found")
+            return
+
+        target = safe_resolve(BASE_DIR, path)
+        if target:
+            self._send_file(target, head_only=head_only)
+        else:
+            self._send_not_found(f"找不到檔案：{path}")
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/hub/start-bulletin":
+            ok, msg = start_bulletin_server()
+            self._send_json(
+                {
+                    "success": ok,
+                    "message": msg,
+                    "bulletin_online": is_port_open(BULLETIN_PORT),
+                    "bulletin_url": BULLETIN_URL,
+                },
+                status=200 if ok else 500,
+            )
+            return
+
+        self._send_json({"success": False, "error": "Unknown endpoint"}, status=404)
+
+
+def main():
+    if is_hub_already_running(PORT):
+        print(f"公務常用工具整合站已在 http://localhost:{PORT}/ 執行中。")
+        return
+
+    # Auto-start the bulletin helper server (port 8088) if not already running
+    if not is_port_open(BULLETIN_PORT) and os.path.isfile(BULLETIN_SERVER):
+        print("偵測到臺南市教育公告助手 (8088) 尚未啟動，正在背景自動啟動...")
+        ok, msg = start_bulletin_server(wait_seconds=4.0)
+        print(f"  -> {msg}")
+    elif is_port_open(BULLETIN_PORT):
+        print("偵測到臺南市教育公告助手 (8088) 已在執行中。")
+
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), HubRequestHandler)
+    print("=" * 56)
+    print(f"  公務常用工具整合站 已啟動：http://localhost:{PORT}/")
+    print(f"  - 公文解壓縮重命名：https://tnchunit.github.io/airename/index.html")
+    print(f"  - 臺南市教育公告助手：{BULLETIN_URL}")
+    print(f"  - PDF 合併分割轉Word：http://localhost:{PORT}/pdf-tool/index.html")
+    print("=" * 56)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n伺服器已關閉。")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
