@@ -40,7 +40,7 @@ class handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Bulletin-Cookie")
         self.end_headers()
         self.wfile.write(body)
 
@@ -48,7 +48,7 @@ class handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Bulletin-Cookie")
         self.end_headers()
 
     def do_GET(self):
@@ -67,6 +67,9 @@ class handler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/bulletin/"):
             bid = path.replace("/api/bulletin/", "").strip()
+            req_cookie = self.headers.get("X-Bulletin-Cookie", "").strip()
+            if req_cookie:
+                bulletin_client.set_cookie_string(req_cookie)
             info = bulletin_client.get_bulletin_detail(bid)
             self._send_json(info)
             return
@@ -166,6 +169,18 @@ class handler(BaseHTTPRequestHandler):
         except:
             req_data = {}
 
+        if path == "/api/bulletin":
+            bid = str(req_data.get("bulletin_id", "")).strip()
+            if not bid:
+                self._send_json({"success": False, "error": "請提供公告編號"}, 400)
+                return
+            cookie_str = (req_data.get("cookie") or "").strip()
+            if cookie_str:
+                bulletin_client.set_cookie_string(cookie_str)
+            info = bulletin_client.get_bulletin_detail(bid)
+            self._send_json(info)
+            return
+
         if path == "/api/download":
             bid = req_data.get("bulletin_id")
             if not bid:
@@ -175,12 +190,14 @@ class handler(BaseHTTPRequestHandler):
             tmp_root = tempfile.mkdtemp()
             screenshot_path = None
             img_b64 = req_data.get("screenshot_base64")
+            raw_prefix = str(req_data.get("screenshot_prefix") or "").strip()
+            screenshot_prefix = "公告畫面" if raw_prefix == "公告畫面" else "簽收聯"
             if img_b64:
                 if "," in img_b64:
                     img_b64 = img_b64.split(",", 1)[1]
                 try:
                     img_bytes = base64.b64decode(img_b64)
-                    screenshot_path = os.path.join(tmp_root, f"簽收聯_{bid}.jpg")
+                    screenshot_path = os.path.join(tmp_root, f"{screenshot_prefix}_{bid}.jpg")
                     with open(screenshot_path, "wb") as f:
                         f.write(img_bytes)
                 except:
@@ -234,7 +251,12 @@ class handler(BaseHTTPRequestHandler):
                 auth_res = bulletin_client.check_auth_status()
                 if auth_res.get("authenticated"):
                     u_name = auth_res.get("user", "已登入教師")
-                    self._send_json({"success": True, "message": f"Cookie 連線憑證有效！已驗證身分：{u_name}", "user": u_name})
+                    self._send_json({
+                        "success": True,
+                        "message": f"Cookie 連線憑證有效！已驗證身分：{u_name}",
+                        "user": u_name,
+                        "cookie": cookie_str
+                    })
                 else:
                     self._send_json({"success": False, "error": "Cookie 憑證已過期或不完整，請從已登入教育局公告的瀏覽器中重新複製"})
                 return
@@ -244,6 +266,8 @@ class handler(BaseHTTPRequestHandler):
                 return
 
             login_res = bulletin_client.login(user, pwd)
+            if login_res.get("success"):
+                login_res["cookie"] = bulletin_client.get_cookies_string()
             self._send_json(login_res)
             return
 
