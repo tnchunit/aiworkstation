@@ -6,7 +6,17 @@ let currentConfig = {};
 let lastOcrResult = null;
 let currentScreenshotPath = null;
 let currentImageBase64 = null;
+let currentScreenshotPrefix = "簽收聯"; // "簽收聯" (uploaded image) | "公告畫面" (captured from URL)
+let pendingUrlCaptureBid = null;
+let isUrlCapturing = false;
 let customApiBase = localStorage.getItem("custom_backend_url") || "";
+const urlApiOverride = (() => {
+    try {
+        return (new URLSearchParams(window.location.search).get("api") || "").trim();
+    } catch {
+        return "";
+    }
+})();
 
 // DOM Elements
 const runtimeModeBadge = document.getElementById("runtimeModeBadge");
@@ -25,8 +35,13 @@ const fileInput = document.getElementById("fileInput");
 const uploadPrompt = document.getElementById("uploadPrompt");
 const previewContainer = document.getElementById("previewContainer");
 const imagePreview = document.getElementById("imagePreview");
+const previewStatusLabel = document.getElementById("previewStatusLabel");
 const imageFileInfo = document.getElementById("imageFileInfo");
+const btnDownloadPreviewImg = document.getElementById("btnDownloadPreviewImg");
 const btnChangeImage = document.getElementById("btnChangeImage");
+const bulletinUrlInput = document.getElementById("bulletinUrlInput");
+const btnPasteUrl = document.getElementById("btnPasteUrl");
+const btnSubmitUrl = document.getElementById("btnSubmitUrl");
 const ocrLoading = document.getElementById("ocrLoading");
 const ocrStatusText = document.getElementById("ocrStatusText");
 
@@ -56,6 +71,7 @@ const btnOpenFolder = document.getElementById("btnOpenFolder");
 const fileCountBadge = document.getElementById("fileCountBadge");
 const downloadedFilesList = document.getElementById("downloadedFilesList");
 const internalNoticeAlert = document.getElementById("internalNoticeAlert");
+const btnDownloadSnapshotImg = document.getElementById("btnDownloadSnapshotImg");
 const btnDownloadZip = document.getElementById("btnDownloadZip");
 const btnResetAll = document.getElementById("btnResetAll");
 
@@ -135,10 +151,17 @@ function getApiUrl(endpoint) {
     if (customApiBase) {
         return customApiBase.replace(/\/+$/, "") + endpoint;
     }
+    if (urlApiOverride) {
+        return urlApiOverride.replace(/\/+$/, "") + endpoint;
+    }
     if (window.location.protocol === 'file:') {
         return 'http://localhost:8088' + endpoint;
     }
     return endpoint;
+}
+
+function getSavedCookie() {
+    return (currentConfig && currentConfig.cookie) || localStorage.getItem("bulletin_cookie") || "";
 }
 
 function detectEnvironment() {
@@ -531,6 +554,80 @@ function setupEventListeners() {
         fileInput.click();
     });
 
+    if (btnDownloadPreviewImg) {
+        btnDownloadPreviewImg.addEventListener("click", (e) => {
+            e.stopPropagation();
+            downloadCurrentSnapshotImage();
+        });
+    }
+
+    if (btnDownloadSnapshotImg) {
+        btnDownloadSnapshotImg.addEventListener("click", () => {
+            downloadCurrentSnapshotImage();
+        });
+    }
+
+    // Quick Bulletin URL Paste Bar (auto-trigger on paste, just like dragging an image in!)
+    if (bulletinUrlInput) {
+        const autoResizeUrlInput = () => {
+            bulletinUrlInput.style.height = "auto";
+            bulletinUrlInput.style.height = Math.min(120, Math.max(40, bulletinUrlInput.scrollHeight)) + "px";
+        };
+        bulletinUrlInput.addEventListener("input", autoResizeUrlInput);
+        bulletinUrlInput.addEventListener("paste", () => {
+            setTimeout(() => {
+                autoResizeUrlInput();
+                const val = bulletinUrlInput.value.trim();
+                const bids = extractBulletinIdsFromText(val, true);
+                if (bids.length > 0) {
+                    handleIncomingBulletinUrls(bids, val);
+                }
+            }, 30);
+        });
+        bulletinUrlInput.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                submitBulletinUrlInput();
+            }
+        });
+    }
+
+    if (btnSubmitUrl) {
+        btnSubmitUrl.addEventListener("click", submitBulletinUrlInput);
+    }
+
+    if (btnPasteUrl) {
+        btnPasteUrl.addEventListener("click", async () => {
+            try {
+                if (!navigator.clipboard || !navigator.clipboard.readText) {
+                    if (bulletinUrlInput) {
+                        bulletinUrlInput.focus();
+                        alert("請直接在左側網址欄按 Ctrl+V 貼上公告網址！");
+                    }
+                    return;
+                }
+                const clipText = (await navigator.clipboard.readText() || "").trim();
+                if (!clipText) {
+                    alert("剪貼簿內目前沒有文字，請先複製公告網址後再試！");
+                    return;
+                }
+                if (bulletinUrlInput) {
+                    bulletinUrlInput.value = clipText;
+                    bulletinUrlInput.dispatchEvent(new Event("input"));
+                }
+                const bids = extractBulletinIdsFromText(clipText, true);
+                if (bids.length === 0) {
+                    alert("剪貼簿內容未包含有效的臺南市教育局公告網址或公告編號：\n" + clipText.slice(0, 120));
+                    return;
+                }
+                handleIncomingBulletinUrls(bids, clipText);
+            } catch (err) {
+                if (bulletinUrlInput) bulletinUrlInput.focus();
+                alert("無法直接讀取剪貼簿（瀏覽器權限限制），請在左側網址欄按 Ctrl+V 貼上即可自動下載！");
+            }
+        });
+    }
+
     // Full-window drag and drop so the user can drag and drop anywhere on the page
     let isProcessingDrop = false;
     window.addEventListener("dragover", (e) => {
@@ -552,10 +649,22 @@ function setupEventListeners() {
 
         if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
             handleIncomingFiles(e.dataTransfer.files);
+            return;
+        }
+        if (e.dataTransfer) {
+            const droppedText = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain") || "").trim();
+            const bids = extractBulletinIdsFromText(droppedText, false);
+            if (bids.length > 0) {
+                if (bulletinUrlInput) {
+                    bulletinUrlInput.value = droppedText;
+                    bulletinUrlInput.dispatchEvent(new Event("input"));
+                }
+                handleIncomingBulletinUrls(bids, droppedText);
+            }
         }
     });
 
-    // Clipboard Paste (Ctrl+V) anywhere on the page
+    // Clipboard Paste (Ctrl+V) anywhere on the page (supports both screenshots & bulletin URLs!)
     window.addEventListener("paste", (e) => {
         const items = e.clipboardData ? e.clipboardData.items : [];
         const imageFiles = [];
@@ -567,6 +676,32 @@ function setupEventListeners() {
         }
         if (imageFiles.length > 0) {
             handleIncomingFiles(imageFiles);
+            return;
+        }
+
+        // If user is typing/pasting inside another input (e.g. password, cookie, settings), do not hijack
+        const activeEl = document.activeElement;
+        if (activeEl && activeEl !== bulletinUrlInput) {
+            const tag = (activeEl.tagName || "").toUpperCase();
+            if (tag === "INPUT" || tag === "TEXTAREA" || activeEl.isContentEditable) {
+                return;
+            }
+        }
+        // Let bulletinUrlInput's own paste listener handle pastes directly into it
+        if (activeEl === bulletinUrlInput) {
+            return;
+        }
+
+        const pastedText = e.clipboardData ? (e.clipboardData.getData("text") || "").trim() : "";
+        if (!pastedText) return;
+        const bids = extractBulletinIdsFromText(pastedText, false);
+        if (bids.length > 0) {
+            e.preventDefault();
+            if (bulletinUrlInput) {
+                bulletinUrlInput.value = pastedText;
+                bulletinUrlInput.dispatchEvent(new Event("input"));
+            }
+            handleIncomingBulletinUrls(bids, pastedText);
         }
     });
 
@@ -748,10 +883,20 @@ function setupEventListeners() {
                 if (directLoginBtnText) directLoginBtnText.textContent = "立即連線登入";
 
                 if (res.success) {
+                    if (res.cookie) {
+                        currentConfig.cookie = res.cookie;
+                        localStorage.setItem("bulletin_cookie", res.cookie);
+                    }
                     modalLoginMsg.className = "text-xs font-semibold text-emerald-600 flex-1 ml-3 text-right";
                     modalLoginMsg.textContent = res.message || "登入成功！";
                     detectEnvironment();
                     cfgPassword.value = "";
+                    if (pendingUrlCaptureBid) {
+                        const resumeBid = pendingUrlCaptureBid;
+                        pendingUrlCaptureBid = null;
+                        closeSettings();
+                        setTimeout(() => handleBulletinUrlSingle(resumeBid), 250);
+                    }
                 } else {
                     modalLoginMsg.className = "text-xs font-semibold text-rose-600 flex-1 ml-3 text-right";
                     modalLoginMsg.textContent = res.error || "帳號或密碼錯誤";
@@ -791,9 +936,20 @@ function setupEventListeners() {
             .then(res => {
                 btnApplyCookie.disabled = false;
                 if (res.success) {
+                    if (res.cookie || cookieVal) {
+                        const cVal = res.cookie || cookieVal;
+                        currentConfig.cookie = cVal;
+                        localStorage.setItem("bulletin_cookie", cVal);
+                    }
                     modalCookieMsg.className = "text-xs font-semibold text-emerald-600 mt-1";
                     modalCookieMsg.textContent = res.message || "Cookie 驗證成功並已儲存！";
                     detectEnvironment();
+                    if (pendingUrlCaptureBid) {
+                        const resumeBid = pendingUrlCaptureBid;
+                        pendingUrlCaptureBid = null;
+                        closeSettings();
+                        setTimeout(() => handleBulletinUrlSingle(resumeBid), 250);
+                    }
                 } else {
                     modalCookieMsg.className = "text-xs font-semibold text-rose-600 mt-1";
                     modalCookieMsg.textContent = res.error || "憑證已過期或無效";
@@ -906,9 +1062,17 @@ function setupEventListeners() {
                     inlineLoginStatusMsg.textContent = "✅ 登入成功！正在重新獲取附檔清單並自動下載...";
                     inlineLoginBox.classList.add("hidden");
                     detectEnvironment();
-                    setTimeout(() => {
-                        startDownloadProcess();
-                    }, 200);
+                    if (pendingUrlCaptureBid) {
+                        const resumeBid = pendingUrlCaptureBid;
+                        pendingUrlCaptureBid = null;
+                        setTimeout(() => {
+                            handleBulletinUrlSingle(resumeBid);
+                        }, 200);
+                    } else {
+                        setTimeout(() => {
+                            startDownloadProcess();
+                        }, 200);
+                    }
                 } else {
                     inlineLoginStatusMsg.className = "text-xs font-semibold text-rose-600";
                     inlineLoginStatusMsg.textContent = `❌ 登入失敗: ${res.error || "帳號或密碼錯誤"}`;
@@ -956,9 +1120,17 @@ function setupEventListeners() {
                     alertLoginStatusMsg.className = "text-xs font-semibold text-emerald-600";
                     alertLoginStatusMsg.textContent = "✅ 登入成功！正在重新下載...";
                     detectEnvironment();
-                    setTimeout(() => {
-                        startDownloadProcess();
-                    }, 200);
+                    if (pendingUrlCaptureBid) {
+                        const resumeBid = pendingUrlCaptureBid;
+                        pendingUrlCaptureBid = null;
+                        setTimeout(() => {
+                            handleBulletinUrlSingle(resumeBid);
+                        }, 200);
+                    } else {
+                        setTimeout(() => {
+                            startDownloadProcess();
+                        }, 200);
+                    }
                 } else {
                     alertLoginStatusMsg.className = "text-xs font-semibold text-rose-600";
                     alertLoginStatusMsg.textContent = `❌ 登入失敗: ${res.error || "帳號或密碼錯誤"}`;
@@ -991,6 +1163,9 @@ function handleImageFile(file) {
         return;
     }
 
+    currentScreenshotPrefix = "簽收聯";
+    pendingUrlCaptureBid = null;
+
     const reader = new FileReader();
     reader.onload = (e) => {
         const dataUrl = e.target.result;
@@ -998,6 +1173,8 @@ function handleImageFile(file) {
 
         // Preview
         imagePreview.src = dataUrl;
+        if (previewStatusLabel) previewStatusLabel.textContent = "圖檔載入成功";
+        if (btnDownloadPreviewImg) btnDownloadPreviewImg.classList.remove("hidden");
         imageFileInfo.textContent = `${file.name || "截圖"} (${Math.round(file.size / 1024)} KB)`;
         uploadPrompt.classList.add("hidden");
         previewContainer.classList.remove("hidden");
@@ -1010,6 +1187,680 @@ function handleImageFile(file) {
         performOCR(dataUrl);
     };
     reader.readAsDataURL(file);
+}
+
+// ==========================================
+// Bulletin URL Paste -> Screen Capture & Auto-Download Engine
+// ==========================================
+function extractBulletinIdsFromText(rawText, allowBareIds = false) {
+    const text = normalizeFullWidthDigits(rawText || "").trim();
+    if (!text) return [];
+
+    const ids = [];
+    const seen = new Set();
+    const pushId = (val) => {
+        const clean = String(val || "").trim();
+        if (/^[1-9]\d{4,6}$/.test(clean) && !seen.has(clean)) {
+            seen.add(clean);
+            ids.push(clean);
+        }
+    };
+
+    // 1. Match full URLs (especially bulletin.tn.edu.tw or *.aspx?...)
+    const urlMatches = text.match(/https?:\/\/[^\s"'<>，。；、）)】]+/gi) || [];
+    for (const rawUrl of urlMatches) {
+        const cleanedUrl = rawUrl.replace(/&amp;/gi, "&");
+        // Prioritize bbid= first because Default.aspx links use ViewDetail.aspx?Bid=-1&bbid=300637
+        const mBbid = cleanedUrl.match(/[?&]bbid=(\d{4,7})(?:&|#|$)/i);
+        if (mBbid) {
+            pushId(mBbid[1]);
+            continue;
+        }
+        const mBid = cleanedUrl.match(/[?&]bid=(\d{4,7})(?:&|#|$)/i);
+        if (mBid) {
+            pushId(mBid[1]);
+            continue;
+        }
+        if (/bulletin\.tn\.edu\.tw/i.test(cleanedUrl)) {
+            const mAny = cleanedUrl.match(/[?&](?:id|no)=(\d{4,7})(?:&|#|$)/i);
+            if (mAny) pushId(mAny[1]);
+        }
+    }
+
+    // 2. Match bare query fragments like "bbid=300637" or "bid=300625"
+    if (ids.length === 0) {
+        for (const m of text.matchAll(/(?:^|[?&\s])(?:bbid|bid)=(\d{4,7})(?=$|[&\s#])/gi)) {
+            pushId(m[1]);
+        }
+    }
+
+    // 3. When explicitly entered in the URL input box, also accept bare 5~7 digit IDs
+    if (ids.length === 0 && allowBareIds) {
+        const tokens = text.split(/[\s,，、;；]+/).filter(Boolean);
+        for (const tok of tokens) {
+            if (/^[1-9]\d{4,6}$/.test(tok)) {
+                pushId(tok);
+            }
+        }
+    }
+
+    return ids;
+}
+
+function submitBulletinUrlInput() {
+    if (!bulletinUrlInput) return;
+    const raw = bulletinUrlInput.value.trim();
+    if (!raw) {
+        bulletinUrlInput.focus();
+        alert("請貼上臺南市教育局公告網址（例如：https://bulletin.tn.edu.tw/ViewDetail.aspx?bid=300625）！");
+        return;
+    }
+    const bids = extractBulletinIdsFromText(raw, true);
+    if (bids.length === 0) {
+        alert("無法從輸入內容解析出公告編號，請確認貼上的是臺南市教育局公告網址（含 bid= 或 bbid=）或 6 碼公告編號！");
+        bulletinUrlInput.focus();
+        return;
+    }
+    handleIncomingBulletinUrls(bids, raw);
+}
+
+function handleIncomingBulletinUrls(bids, rawText = "") {
+    if (!bids || bids.length === 0) return;
+    if (bids.length === 1 && !isBatchRunning) {
+        if (batchDashboard) batchDashboard.classList.add("hidden");
+        handleBulletinUrlSingle(bids[0], rawText);
+    } else {
+        startBatchUrlProcess(bids);
+    }
+}
+
+function enrichBulletinInfoFromRawHtml(info) {
+    if (!info || !info.html_raw || typeof DOMParser === "undefined") return info;
+    try {
+        const doc = new DOMParser().parseFromString(info.html_raw, "text/html");
+        const rows = Array.from(doc.querySelectorAll("tr"));
+        for (const tr of rows) {
+            const parts = Array.from(tr.querySelectorAll("td, th"))
+                .map(el => (el.textContent || "").replace(/\s+/g, " ").trim())
+                .filter(Boolean);
+            const joined = parts.join(" | ");
+            if (!joined) continue;
+
+            if (!info.office && /公[告佈布]單位/.test(joined)) {
+                const m = joined.match(/公[告佈布]單位[:：\s|]*([^|]+)/);
+                if (m) info.office = m[1].trim();
+            }
+            if (!info.poster && /公告人/.test(joined)) {
+                const m = joined.match(/公告人[:：\s|]+(.+)$/);
+                if (m) {
+                    info.poster = m[1]
+                        .replace(/\s*\|\s*/g, " ")
+                        .split(/(?:公[告佈布]單位|公告期間|發佈日|公文文號|受文單位)[:：]/)[0]
+                        .trim();
+                }
+            }
+            if (!info.date_range && /公告期間/.test(joined)) {
+                const m = joined.match(/公告期間[:：\s|]*([^|]+)/);
+                if (m) info.date_range = m[1].trim();
+            }
+            if (!info.date_posted && /發佈(?:日|時間)/.test(joined)) {
+                const m = joined.match(/發佈(?:日|時間)[:：\s|]*([^|]+)/);
+                if (m) info.date_posted = m[1].trim();
+            }
+            if ((!info.doc_no || info.doc_no === "") && /公文文號/.test(joined)) {
+                const m = joined.match(/公文文號[:：\s|]*([^|]+)/);
+                if (m) info.doc_no = m[1].trim();
+            }
+            if (!info.sign_status && /簽收/.test(joined)) {
+                const m = joined.match(/(準時簽收|逾期簽收|已簽收|未簽收|免簽收|尚未登入)/);
+                if (m) info.sign_status = m[1].trim();
+            }
+            if (!info.recipients && /受文單位/.test(joined)) {
+                const m = joined.match(/受文單位[:：\s|]+(.+)$/);
+                if (m) info.recipients = m[1].replace(/\s*\|\s*/g, " ").trim();
+            }
+        }
+    } catch (e) {
+        console.warn("enrichBulletinInfoFromRawHtml skipped:", e);
+    }
+    return info;
+}
+
+async function fetchBulletinDetail(bid) {
+    const cookie = getSavedCookie();
+    if (isCloudBackend) {
+        const res = await fetch(getApiUrl("/api/bulletin"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ bulletin_id: String(bid), cookie })
+        });
+        const data = await res.json();
+        return enrichBulletinInfoFromRawHtml(data);
+    }
+    const headers = {};
+    if (cookie && !isServerMode) headers["X-Bulletin-Cookie"] = cookie;
+    const res = await fetch(getApiUrl("/api/bulletin/" + encodeURIComponent(bid)), { headers });
+    const data = await res.json();
+    return enrichBulletinInfoFromRawHtml(data);
+}
+
+function wrapCanvasText(ctx, text, maxWidth) {
+    const out = [];
+    const paragraphs = String(text || "").replace(/\r\n/g, "\n").split("\n");
+    for (const para of paragraphs) {
+        if (!para.trim()) {
+            out.push("");
+            continue;
+        }
+        let line = "";
+        for (let i = 0; i < para.length; i++) {
+            const ch = para[i];
+            const test = line + ch;
+            if (ctx.measureText(test).width > maxWidth && line.length > 0) {
+                out.push(line);
+                line = ch;
+            } else {
+                line = test;
+            }
+        }
+        if (line) out.push(line);
+    }
+    return out;
+}
+
+function formatCaptureTimestamp() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = d.getMonth() + 1;
+    const day = d.getDate();
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    return `${y}/${m}/${day} ${hh}:${mm}:${ss} 擷取備查`;
+}
+
+function renderBulletinSnapshotToDataUrl(info, sourceUrl = "") {
+    const bid = String((info && info.bulletin_id) || "").trim();
+    const title = (info && info.title) || `臺南市教育局公告 ${bid}`;
+    const office = (info && info.office) || "--";
+    const poster = (info && info.poster) || "--";
+    const dateRange = (info && info.date_range) || "--";
+    const datePosted = (info && info.date_posted) || "--";
+    const docNo = (info && info.doc_no) || "無";
+    const signStatus = (info && info.sign_status) || "線上擷取";
+    const recipients = (info && info.recipients) || "";
+    const contentText = (info && info.content_text) || "(本公告無文字內容或為純網頁連結模式)";
+    const attachments = Array.isArray(info && info.attachments) ? info.attachments : [];
+    const rules = Array.isArray(info && info.rules) ? info.rules : [];
+    const isRestricted = Boolean(info && info.is_restricted_attachment);
+    const restrictedFn = (info && info.restricted_filename) || "";
+    const schoolSigner = (info && info.school_signer) || "";
+    const officialUrl = `https://bulletin.tn.edu.tw/ViewDetail.aspx?bid=${bid}`;
+    const captureStamp = formatCaptureTimestamp();
+
+    const W = 1120;
+    const PAD = 32;
+    const INNER_W = W - PAD * 2;
+    const FONT_FAMILY = `"Microsoft JhengHei", "PingFang TC", "Noto Sans TC", "Heiti TC", sans-serif`;
+
+    // Measure pass using offscreen canvas
+    const measureCanvas = document.createElement("canvas");
+    const mctx = measureCanvas.getContext("2d");
+
+    const titleFont = `700 22px ${FONT_FAMILY}`;
+    const metaLabelFont = `700 15px ${FONT_FAMILY}`;
+    const metaValFont = `500 15px ${FONT_FAMILY}`;
+    const bodyFont = `400 16px ${FONT_FAMILY}`;
+    const smallFont = `400 14px ${FONT_FAMILY}`;
+
+    // Wrap title
+    mctx.font = titleFont;
+    const titleLines = wrapCanvasText(mctx, title, INNER_W - 150);
+    const titleRowH = Math.max(54, titleLines.length * 32 + 24);
+
+    // Wrap attachments text
+    let attDisplay = "無（本公告未夾帶附件）";
+    if (attachments.length > 0) {
+        attDisplay = attachments.map((a, idx) => `📎 ${a.filename || `附件${idx + 1}`}`).join("　　");
+    } else if (isRestricted) {
+        attDisplay = `⚠️ 限簽收人員下載：${restrictedFn || "官方附檔"}${schoolSigner ? `（簽收人：${schoolSigner}）` : ""}`;
+    }
+    mctx.font = metaValFont;
+    const attLines = wrapCanvasText(mctx, attDisplay, INNER_W - 150);
+    const attRowH = Math.max(46, attLines.length * 24 + 22);
+
+    // Wrap body content (clamp extreme length to keep canvas under browser limit)
+    mctx.font = bodyFont;
+    let bodyLines = wrapCanvasText(mctx, contentText, INNER_W - 44);
+    if (bodyLines.length > 160) {
+        bodyLines = bodyLines.slice(0, 160);
+        bodyLines.push("……（內文過長，完整內容已同步存於 公告內容_" + bid + ".txt）");
+    }
+    const bodyRowH = Math.max(110, bodyLines.length * 27 + 44);
+
+    // Wrap recipients (optional)
+    let recLines = [];
+    let recRowH = 0;
+    if (recipients) {
+        mctx.font = smallFont;
+        recLines = wrapCanvasText(mctx, recipients, INNER_W - 150);
+        if (recLines.length > 6) {
+            recLines = recLines.slice(0, 6);
+            recLines[5] = recLines[5].slice(0, -3) + "……";
+        }
+        recRowH = Math.max(44, recLines.length * 22 + 20);
+    }
+
+    const headerH = 66;
+    const metaRowH = 44;
+    const rulesRowH = rules.length > 0 ? 40 : 0;
+    const footerH = 42;
+    const totalH = Math.min(
+        5600,
+        PAD + headerH + metaRowH * 3 + titleRowH + attRowH + bodyRowH + recRowH + rulesRowH + footerH + PAD
+    );
+
+    const scale = 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = W * scale;
+    canvas.height = totalH * scale;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(scale, scale);
+
+    // Page background
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, W, totalH);
+
+    // Outer table frame
+    const tableTop = PAD;
+    const tableH = totalH - PAD * 2;
+    ctx.strokeStyle = "#64748b";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(PAD, tableTop, INNER_W, tableH);
+
+    let y = tableTop;
+
+    // 1. Header bar
+    const grad = ctx.createLinearGradient(PAD, y, PAD + INNER_W, y);
+    grad.addColorStop(0, "#1e3a8a");
+    grad.addColorStop(1, "#2563eb");
+    ctx.fillStyle = grad;
+    ctx.fillRect(PAD, y, INNER_W, headerH);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `700 22px ${FONT_FAMILY}`;
+    ctx.textBaseline = "middle";
+    ctx.fillText("臺南市教育局教育公告", PAD + 20, y + headerH / 2);
+
+    // Bulletin ID badge on header right
+    const bidBadgeText = `公告編號：${bid}`;
+    ctx.font = `700 18px ${FONT_FAMILY}`;
+    const bidBadgeW = ctx.measureText(bidBadgeText).width + 28;
+    const bidBadgeX = PAD + INNER_W - bidBadgeW - 18;
+    ctx.fillStyle = "rgba(255,255,255,0.18)";
+    ctx.fillRect(bidBadgeX, y + 14, bidBadgeW, 38);
+    ctx.strokeStyle = "rgba(255,255,255,0.5)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bidBadgeX, y + 14, bidBadgeW, 38);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(bidBadgeText, bidBadgeX + 14, y + headerH / 2);
+
+    y += headerH;
+
+    // Helper for 2-column metadata rows
+    const halfW = INNER_W / 2;
+    const labelW = 118;
+    const drawMetaPairRow = (l1, v1, l2, v2, options = {}) => {
+        ctx.fillStyle = "#f1f5f9";
+        ctx.fillRect(PAD, y, labelW, metaRowH);
+        ctx.fillRect(PAD + halfW, y, labelW, metaRowH);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(PAD + labelW, y, halfW - labelW, metaRowH);
+        ctx.fillRect(PAD + halfW + labelW, y, halfW - labelW, metaRowH);
+
+        ctx.strokeStyle = "#cbd5e1";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(PAD, y + metaRowH);
+        ctx.lineTo(PAD + INNER_W, y + metaRowH);
+        ctx.moveTo(PAD + labelW, y);
+        ctx.lineTo(PAD + labelW, y + metaRowH);
+        ctx.moveTo(PAD + halfW, y);
+        ctx.lineTo(PAD + halfW, y + metaRowH);
+        ctx.moveTo(PAD + halfW + labelW, y);
+        ctx.lineTo(PAD + halfW + labelW, y + metaRowH);
+        ctx.stroke();
+
+        ctx.textBaseline = "middle";
+        ctx.font = metaLabelFont;
+        ctx.fillStyle = "#334155";
+        ctx.fillText(l1, PAD + 14, y + metaRowH / 2);
+        ctx.fillText(l2, PAD + halfW + 14, y + metaRowH / 2);
+
+        ctx.font = metaValFont;
+        ctx.fillStyle = "#0f172a";
+        ctx.fillText(String(v1).slice(0, 42), PAD + labelW + 14, y + metaRowH / 2);
+
+        if (options.rightStamp) {
+            ctx.fillText(String(v2).slice(0, 18), PAD + halfW + labelW + 14, y + metaRowH / 2);
+            // Red-bordered official capture timestamp stamp
+            ctx.font = `600 13px ${FONT_FAMILY}`;
+            const stW = ctx.measureText(options.rightStamp).width + 16;
+            const stX = PAD + INNER_W - stW - 12;
+            ctx.strokeStyle = "#b91c1c";
+            ctx.lineWidth = 1.2;
+            ctx.strokeRect(stX, y + 8, stW, metaRowH - 16);
+            ctx.fillStyle = "#b91c1c";
+            ctx.fillText(options.rightStamp, stX + 8, y + metaRowH / 2);
+        } else {
+            ctx.fillText(String(v2).slice(0, 42), PAD + halfW + labelW + 14, y + metaRowH / 2);
+        }
+
+        y += metaRowH;
+    };
+
+    drawMetaPairRow("公告單位", office, "公告人", poster);
+    drawMetaPairRow("公告期間", dateRange, "發佈時間", datePosted);
+    drawMetaPairRow("簽收狀態", signStatus, "公文文號", docNo, { rightStamp: captureStamp });
+
+    // 2. Full-width Title Row
+    ctx.fillStyle = "#eff6ff";
+    ctx.fillRect(PAD, y, labelW, titleRowH);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(PAD + labelW, y, INNER_W - labelW, titleRowH);
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(PAD, y + titleRowH);
+    ctx.lineTo(PAD + INNER_W, y + titleRowH);
+    ctx.moveTo(PAD + labelW, y);
+    ctx.lineTo(PAD + labelW, y + titleRowH);
+    ctx.stroke();
+
+    ctx.font = metaLabelFont;
+    ctx.fillStyle = "#1e3a8a";
+    ctx.textBaseline = "middle";
+    ctx.fillText("公告標題", PAD + 14, y + titleRowH / 2);
+
+    ctx.font = titleFont;
+    ctx.fillStyle = "#0f172a";
+    ctx.textBaseline = "top";
+    const titleStartY = y + (titleRowH - titleLines.length * 32) / 2 + 4;
+    titleLines.forEach((line, idx) => {
+        ctx.fillText(line, PAD + labelW + 16, titleStartY + idx * 32);
+    });
+    y += titleRowH;
+
+    // 3. Attachments Row
+    ctx.fillStyle = "#f1f5f9";
+    ctx.fillRect(PAD, y, labelW, attRowH);
+    ctx.fillStyle = isRestricted ? "#fff1f2" : "#ffffff";
+    ctx.fillRect(PAD + labelW, y, INNER_W - labelW, attRowH);
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.beginPath();
+    ctx.moveTo(PAD, y + attRowH);
+    ctx.lineTo(PAD + INNER_W, y + attRowH);
+    ctx.moveTo(PAD + labelW, y);
+    ctx.lineTo(PAD + labelW, y + attRowH);
+    ctx.stroke();
+
+    ctx.font = metaLabelFont;
+    ctx.fillStyle = "#334155";
+    ctx.textBaseline = "middle";
+    ctx.fillText("公告附件", PAD + 14, y + attRowH / 2);
+
+    ctx.font = metaValFont;
+    ctx.fillStyle = attachments.length > 0 ? "#1d4ed8" : (isRestricted ? "#be123c" : "#64748b");
+    ctx.textBaseline = "top";
+    attLines.forEach((line, idx) => {
+        ctx.fillText(line, PAD + labelW + 16, y + 12 + idx * 24);
+    });
+    y += attRowH;
+
+    // 4. Bulletin Body Content (official #efefe7 warm background!)
+    ctx.fillStyle = "#efefe7";
+    ctx.fillRect(PAD, y, INNER_W, bodyRowH);
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.beginPath();
+    ctx.moveTo(PAD, y + bodyRowH);
+    ctx.lineTo(PAD + INNER_W, y + bodyRowH);
+    ctx.stroke();
+
+    ctx.font = bodyFont;
+    ctx.fillStyle = "#1e293b";
+    ctx.textBaseline = "top";
+    bodyLines.forEach((line, idx) => {
+        ctx.fillText(line, PAD + 22, y + 20 + idx * 27);
+    });
+    y += bodyRowH;
+
+    // 5. Optional Recipients Row
+    if (recRowH > 0) {
+        ctx.fillStyle = "#f1f5f9";
+        ctx.fillRect(PAD, y, labelW, recRowH);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(PAD + labelW, y, INNER_W - labelW, recRowH);
+        ctx.strokeStyle = "#cbd5e1";
+        ctx.beginPath();
+        ctx.moveTo(PAD, y + recRowH);
+        ctx.lineTo(PAD + INNER_W, y + recRowH);
+        ctx.moveTo(PAD + labelW, y);
+        ctx.lineTo(PAD + labelW, y + recRowH);
+        ctx.stroke();
+
+        ctx.font = metaLabelFont;
+        ctx.fillStyle = "#334155";
+        ctx.textBaseline = "middle";
+        ctx.fillText("受文單位", PAD + 14, y + recRowH / 2);
+
+        ctx.font = smallFont;
+        ctx.fillStyle = "#475569";
+        ctx.textBaseline = "top";
+        recLines.forEach((line, idx) => {
+            ctx.fillText(line, PAD + labelW + 16, y + 10 + idx * 22);
+        });
+        y += recRowH;
+    }
+
+    // 6. Optional Permissions Row
+    if (rulesRowH > 0) {
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(PAD, y, INNER_W, rulesRowH);
+        ctx.strokeStyle = "#cbd5e1";
+        ctx.beginPath();
+        ctx.moveTo(PAD, y + rulesRowH);
+        ctx.lineTo(PAD + INNER_W, y + rulesRowH);
+        ctx.stroke();
+
+        const rulesText = "權限設定：" + rules.map(r => `${r.target}（瀏覽 ${r.view} ／ 下載 ${r.download}）`).join("　｜　");
+        ctx.font = smallFont;
+        ctx.fillStyle = "#475569";
+        ctx.textBaseline = "middle";
+        ctx.fillText(rulesText, PAD + 16, y + rulesRowH / 2);
+        y += rulesRowH;
+    }
+
+    // 7. Footer bar with official URL
+    ctx.fillStyle = "#f1f5f9";
+    ctx.fillRect(PAD, y, INNER_W, footerH);
+    ctx.font = `500 13px Consolas, ${FONT_FAMILY}`;
+    ctx.fillStyle = "#475569";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`來源網址：${officialUrl}`, PAD + 16, y + footerH / 2);
+
+    // Re-stroke outer border crisp on top
+    ctx.strokeStyle = "#64748b";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(PAD, tableTop, INNER_W, tableH);
+
+    return canvas.toDataURL("image/jpeg", 0.92);
+}
+
+function downloadCurrentSnapshotImage() {
+    if (!currentImageBase64) return;
+    const bid = (inputBulletinId && inputBulletinId.value.trim()) || (lastOcrResult && lastOcrResult.bulletin_id) || "公告";
+    const fileName = `${currentScreenshotPrefix}_${bid}.jpg`;
+    try {
+        const b64 = currentImageBase64.includes(",") ? currentImageBase64.split(",")[1] : currentImageBase64;
+        const bytes = base64ToUint8Array(b64);
+        const blob = new Blob([bytes], { type: "image/jpeg" });
+        if (typeof saveAs === "function") {
+            saveAs(blob, fileName);
+        } else {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = fileName;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+    } catch (e) {
+        alert("下載畫面圖檔失敗：" + e);
+    }
+}
+
+async function syncSnapshotToLocalServerIfNeeded(dataUrl) {
+    // Local 8088 server reads screenshot_path from disk (written by /api/ocr) instead of screenshot_base64
+    if (!isServerMode || isCloudBackend || !dataUrl) return null;
+    try {
+        const resp = await fetch(getApiUrl("/api/ocr"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ image: dataUrl })
+        });
+        const data = await resp.json();
+        return (data && data.temp_image_path) || null;
+    } catch (e) {
+        console.warn("Sync snapshot to local 8088 failed:", e);
+        return null;
+    }
+}
+
+async function handleBulletinUrlSingle(bid, rawUrl = "") {
+    if (isUrlCapturing) return;
+    isUrlCapturing = true;
+    currentScreenshotPrefix = "公告畫面";
+    currentImageBase64 = null;
+    currentScreenshotPath = null;
+    pendingUrlCaptureBid = null;
+
+    if (uploadPrompt) uploadPrompt.classList.remove("hidden");
+    if (previewContainer) previewContainer.classList.add("hidden");
+    if (btnDownloadPreviewImg) btnDownloadPreviewImg.classList.add("hidden");
+    step2Card.classList.add("hidden");
+    resultCard.classList.add("hidden");
+    downloadProgress.classList.add("hidden");
+    if (inlineLoginBox) inlineLoginBox.classList.add("hidden");
+
+    ocrLoading.classList.remove("hidden");
+    ocrStatusText.textContent = `正在從公告網址擷取 [${bid}] 公告畫面與資訊...`;
+
+    try {
+        let info = null;
+        if (isServerMode) {
+            info = await fetchBulletinDetail(bid);
+            if (!info || !info.success) {
+                ocrLoading.classList.add("hidden");
+                isUrlCapturing = false;
+                alert("無法取得公告資訊：" + ((info && info.error) || "請檢查網址或網路連線"));
+                return;
+            }
+
+            if (info.needs_login) {
+                ocrLoading.classList.add("hidden");
+                isUrlCapturing = false;
+                pendingUrlCaptureBid = String(bid);
+                lastOcrResult = {
+                    success: true,
+                    bulletin_id: String(bid),
+                    title: "",
+                    office: "",
+                    date: "",
+                    doc_no: "無",
+                    sign_status: "需登入檢視"
+                };
+                inputBulletinId.value = String(bid);
+                ocrTitleDisplay.textContent = "（此為內部限制公告，登入教網後將自動擷取畫面並下載附件）";
+                ocrOfficeDisplay.textContent = "--";
+                ocrDateDisplay.textContent = "--";
+                ocrDocNoDisplay.textContent = "--";
+                ocrSignDisplay.textContent = "需登入教網";
+                step2Card.classList.remove("hidden");
+                if (autoDownloadBadge) autoDownloadBadge.classList.add("hidden");
+                if (ocrAttachmentStatus) {
+                    ocrAttachmentStatus.innerHTML = `<span class="text-amber-700 font-bold">⚠️ 公告 [${bid}] 為內部限制公告，請先登入教網帳號，登入後將自動擷取公告畫面並下載附檔</span>`;
+                }
+                if (inlineLoginBox) {
+                    inlineLoginBox.classList.remove("hidden");
+                    const user = (currentConfig && currentConfig.username) || "chuntn";
+                    const inlineUserEl = document.getElementById("inlineLoginUsername");
+                    if (inlineUserEl) inlineUserEl.textContent = user;
+                    if (inlinePasswordInput) {
+                        inlinePasswordInput.value = "";
+                        inlinePasswordInput.placeholder = `請輸入 ${user} 的教網 OpenID 密碼`;
+                        inlinePasswordInput.focus();
+                    }
+                    inlineLoginBox.scrollIntoView({ behavior: "smooth", block: "center" });
+                }
+                return;
+            }
+        } else {
+            // Pure static mode fallback
+            info = {
+                success: true,
+                bulletin_id: String(bid),
+                title: `臺南市教育局公告 ${bid}`,
+                office: "臺南市教育局",
+                poster: "--",
+                date_range: "--",
+                date_posted: "--",
+                doc_no: "無",
+                sign_status: "純前端網址模式",
+                content_text: `官方公告網址：https://bulletin.tn.edu.tw/ViewDetail.aspx?bid=${bid}\n\n（目前為純前端靜態模式，請點擊下方按鈕前往官方頁面檢視完整內文與附件，或切換至雲端 Vercel／本機 8088 模式以自動抓取完整畫面與附件。）`,
+                attachments: [],
+                rules: []
+            };
+        }
+
+        // Render high-res official bulletin screen snapshot image
+        ocrStatusText.textContent = `正在繪製公告 [${bid}] 完整畫面圖檔...`;
+        const snapshotDataUrl = renderBulletinSnapshotToDataUrl(info, rawUrl);
+        currentImageBase64 = snapshotDataUrl;
+        currentScreenshotPath = null;
+
+        // Show preview just like dragging an image in!
+        const approxKb = Math.max(1, Math.round((snapshotDataUrl.length * 0.75) / 1024));
+        imagePreview.src = snapshotDataUrl;
+        if (previewStatusLabel) previewStatusLabel.textContent = "公告畫面擷取成功";
+        if (btnDownloadPreviewImg) btnDownloadPreviewImg.classList.remove("hidden");
+        imageFileInfo.textContent = `公告畫面_${bid}.jpg (${approxKb} KB) • 來自公告網址`;
+        uploadPrompt.classList.add("hidden");
+        previewContainer.classList.remove("hidden");
+
+        // Prepare structured metadata and enter the exact same Step 2 + auto-download flow!
+        const ocrLikeData = {
+            success: true,
+            bulletin_id: String(bid),
+            title: info.title || `公告_${bid}`,
+            office: info.office || "--",
+            date: info.date_posted || "--",
+            doc_no: info.doc_no || "無",
+            sign_status: info.sign_status || "線上擷取",
+            attachment_name: info.restricted_filename || "",
+            is_restricted_attachment: Boolean(info.is_restricted_attachment),
+            school_signer: info.school_signer || "",
+            from_url: true
+        };
+
+        ocrLoading.classList.add("hidden");
+        isUrlCapturing = false;
+        applyOcrResults(ocrLikeData);
+    } catch (err) {
+        ocrLoading.classList.add("hidden");
+        isUrlCapturing = false;
+        alert("擷取公告網址失敗：" + (err && err.message ? err.message : err));
+    }
 }
 
 function performOCR(dataUrl) {
@@ -1536,7 +2387,7 @@ function applyOcrResults(data) {
 
 // --- Download & Packaging Execution ---
 let isDownloading = false;
-function startDownloadProcess() {
+async function startDownloadProcess() {
     if (isDownloading) return;
     const bid = inputBulletinId.value.trim();
     if (!bid) {
@@ -1554,15 +2405,27 @@ function startDownloadProcess() {
     if (isServerMode) {
         // Mode 1: Local or Cloud Backend Server (can scrape bulletin.tn.edu.tw)
         progressStatusText.textContent = `正在連線至臺南教育公告 [${bid}] 下載官方資料與附件...`;
+
+        // If connected to local 8088 backend and image came from URL capture (no disk path yet),
+        // persist the freshly captured snapshot image to local temp first so 8088 saves it cleanly.
+        let screenshotPathToSend = currentScreenshotPath;
+        if (!isCloudBackend && !screenshotPathToSend && currentImageBase64) {
+            progressStatusText.textContent = `正在寫入公告 [${bid}] 擷取畫面至本機伺服器...`;
+            screenshotPathToSend = await syncSnapshotToLocalServerIfNeeded(currentImageBase64);
+            currentScreenshotPath = screenshotPathToSend;
+            progressStatusText.textContent = `正在連線至臺南教育公告 [${bid}] 下載官方資料與附件...`;
+        }
+
         fetch(getApiUrl("/api/download"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 bulletin_id: bid,
-                screenshot_path: currentScreenshotPath,
+                screenshot_path: screenshotPathToSend,
                 screenshot_base64: currentImageBase64,
+                screenshot_prefix: currentScreenshotPrefix,
                 fallback_meta: lastOcrResult || {},
-                cookie: (currentConfig && currentConfig.cookie) || localStorage.getItem("bulletin_cookie") || ""
+                cookie: getSavedCookie()
             })
         })
         .then(res => res.json())
@@ -1657,11 +2520,12 @@ async function createClientSideZip(bid) {
         // 1. Screenshot if present
         if (currentImageBase64) {
             const b64Data = currentImageBase64.includes(",") ? currentImageBase64.split(",")[1] : currentImageBase64;
-            zipFolder.file(`簽收聯_${bid}.jpg`, b64Data, { base64: true });
+            const imgFilename = `${currentScreenshotPrefix}_${bid}.jpg`;
+            zipFolder.file(imgFilename, b64Data, { base64: true });
             files.push({
-                filename: `簽收聯_${bid}.jpg`,
+                filename: imgFilename,
                 size: Math.round(b64Data.length * 0.75),
-                type: "簽收憑證截圖"
+                type: currentScreenshotPrefix === "公告畫面" ? "公告畫面截圖" : "簽收憑證截圖"
             });
         }
 
@@ -1873,6 +2737,14 @@ function renderResult(data) {
         internalNoticeAlert.classList.remove("hidden");
     } else {
         internalNoticeAlert.classList.add("hidden");
+    }
+
+    if (btnDownloadSnapshotImg) {
+        if (currentImageBase64) {
+            btnDownloadSnapshotImg.classList.remove("hidden");
+        } else {
+            btnDownloadSnapshotImg.classList.add("hidden");
+        }
     }
 
     const files = data.downloaded_files || data.files || [];
@@ -2097,14 +2969,23 @@ function loadHistory() {
 function resetInterface() {
     if (autoDownloadBadge) autoDownloadBadge.classList.add("hidden");
     fileInput.value = "";
+    if (bulletinUrlInput) {
+        bulletinUrlInput.value = "";
+        bulletinUrlInput.style.height = "auto";
+    }
     uploadPrompt.classList.remove("hidden");
     previewContainer.classList.add("hidden");
+    if (btnDownloadPreviewImg) btnDownloadPreviewImg.classList.add("hidden");
+    if (btnDownloadSnapshotImg) btnDownloadSnapshotImg.classList.add("hidden");
+    if (previewStatusLabel) previewStatusLabel.textContent = "圖檔載入成功";
     step2Card.classList.add("hidden");
     resultCard.classList.add("hidden");
     downloadProgress.classList.add("hidden");
     lastOcrResult = null;
     currentScreenshotPath = null;
     currentImageBase64 = null;
+    currentScreenshotPrefix = "簽收聯";
+    pendingUrlCaptureBid = null;
     window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -2434,4 +3315,199 @@ async function startBatchProcess(files) {
 
     isBatchRunning = false;
     updateBatchProgress(total, total, `🎉 批次處理完成！共處理 ${total} 份公告截圖。`);
+}
+
+async function startBatchUrlProcess(bids) {
+    if (isBatchRunning) {
+        alert("目前已有批次任務正在執行中，請稍候...");
+        return;
+    }
+
+    isBatchRunning = true;
+
+    // Hide single mode views
+    if (uploadPrompt) uploadPrompt.classList.remove("hidden");
+    if (previewContainer) previewContainer.classList.add("hidden");
+    if (step2Card) step2Card.classList.add("hidden");
+    if (resultCard) resultCard.classList.add("hidden");
+    if (downloadProgress) downloadProgress.classList.add("hidden");
+
+    if (batchDashboard) {
+        batchDashboard.classList.remove("hidden");
+        batchDashboard.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    const placeholderThumb = "data:image/svg+xml," + encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" rx="12" fill="#eff6ff"/><text x="48" y="54" text-anchor="middle" font-size="28">🔗</text></svg>`
+    );
+
+    currentBatchList = bids.map((bid, idx) => ({
+        index: idx + 1,
+        file: null,
+        name: `ViewDetail.aspx?bid=${bid}`,
+        size: 0,
+        status: 'queued',
+        statusText: '⏳ 排隊中...',
+        bulletin_id: String(bid),
+        title: `公告_${bid}`,
+        office: '',
+        school_signer: '',
+        restricted_name: '',
+        downloaded_files: [],
+        folder_path: '',
+        error_msg: '',
+        thumbUrl: placeholderThumb
+    }));
+
+    updateBatchStats();
+    renderBatchList();
+
+    const total = currentBatchList.length;
+
+    for (let i = 0; i < total; i++) {
+        const item = currentBatchList[i];
+        item.status = 'ocr';
+        item.statusText = '🖼️ 擷取畫面中...';
+        updateBatchItemRow(item);
+        updateBatchProgress(i, total, `正在擷取第 ${i + 1} / ${total} 篇公告畫面：[${item.bulletin_id}]`);
+
+        try {
+            let info = null;
+            if (isServerMode) {
+                info = await fetchBulletinDetail(item.bulletin_id);
+                if (!info || !info.success) {
+                    item.status = 'error';
+                    item.error_msg = (info && info.error) || "無法取得公告資訊";
+                    item.statusText = "❌ 擷取失敗";
+                    updateBatchItemRow(item);
+                    updateBatchStats();
+                    continue;
+                }
+                if (info.needs_login) {
+                    item.status = 'error';
+                    item.error_msg = "需登入教網帳號方可檢視與下載";
+                    item.statusText = "🔒 需先登入教網";
+                    updateBatchItemRow(item);
+                    updateBatchStats();
+                    continue;
+                }
+            } else {
+                info = {
+                    success: true,
+                    bulletin_id: item.bulletin_id,
+                    title: `臺南市教育局公告 ${item.bulletin_id}`,
+                    office: "臺南市教育局",
+                    content_text: `官方公告網址：https://bulletin.tn.edu.tw/ViewDetail.aspx?bid=${item.bulletin_id}`,
+                    attachments: [],
+                    rules: []
+                };
+            }
+
+            item.title = info.title || `公告_${item.bulletin_id}`;
+            item.office = info.office || "";
+            item.restricted_name = info.restricted_filename || "";
+
+            const snapshotDataUrl = renderBulletinSnapshotToDataUrl(info);
+            item.thumbUrl = snapshotDataUrl;
+            item.size = Math.round((snapshotDataUrl.length * 0.75));
+            item.name = `公告畫面_${item.bulletin_id}.jpg`;
+
+            item.status = 'downloading';
+            item.statusText = `📥 公告 [${item.bulletin_id}] 下載中...`;
+            updateBatchItemRow(item);
+            updateBatchProgress(i, total, `正在下載第 ${i + 1} / ${total} 篇：[${item.bulletin_id}] ${item.title.slice(0, 20)}...`);
+
+            if (isServerMode) {
+                let screenshotPathToSend = null;
+                if (!isCloudBackend) {
+                    screenshotPathToSend = await syncSnapshotToLocalServerIfNeeded(snapshotDataUrl);
+                }
+
+                const dlResp = await fetch(getApiUrl("/api/download"), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        bulletin_id: item.bulletin_id,
+                        screenshot_path: screenshotPathToSend,
+                        screenshot_base64: snapshotDataUrl,
+                        screenshot_prefix: "公告畫面",
+                        fallback_meta: {
+                            title: info.title || "",
+                            office: info.office || "",
+                            date: info.date_posted || "",
+                            doc_no: info.doc_no || "無",
+                            sign_status: info.sign_status || "線上擷取"
+                        },
+                        cookie: getSavedCookie()
+                    })
+                });
+                const dlData = await dlResp.json();
+
+                if (dlData.success) {
+                    item.folder_path = dlData.folder_path;
+                    item.downloaded_files = dlData.downloaded_files || [];
+                    item.school_signer = dlData.school_signer || "";
+
+                    let savedDirNote = "";
+                    if (dlData.zip_base64) {
+                        const byteArray = base64ToUint8Array(dlData.zip_base64);
+                        const blob = new Blob([byteArray], { type: "application/zip" });
+                        const zipName = dlData.zip_filename || `[${item.bulletin_id}]_公告歸檔.zip`;
+                        const subName = dlData.folder_name || zipName.replace(/\.zip$/i, "");
+                        try {
+                            const fsRes = await saveZipBlobToLocalDirectory(blob, subName, item.bulletin_id);
+                            if (fsRes && fsRes.savedToFolder) {
+                                item.folder_path = fsRes.displayPath;
+                                savedDirNote = "・已直存資料夾";
+                            } else {
+                                saveAs(blob, zipName);
+                            }
+                        } catch {
+                            saveAs(blob, zipName);
+                        }
+                    }
+
+                    if (dlData.is_restricted_attachment) {
+                        item.status = 'restricted';
+                        item.statusText = `⚠️ 附檔受限 (${item.school_signer ? `簽收人：${item.school_signer}` : '限簽收人'})${savedDirNote}`;
+                    } else if (dlData.is_text_only) {
+                        item.status = 'text_only';
+                        item.statusText = `ℹ️ 純文字公文${savedDirNote}`;
+                    } else {
+                        const attCount = item.downloaded_files.filter(f => f.type === "公告附件").length;
+                        item.status = 'success';
+                        item.statusText = `✅ 完成 (${attCount} 個附檔)${savedDirNote}`;
+                    }
+                } else {
+                    item.status = 'error';
+                    item.error_msg = dlData.error || "下載失敗";
+                    item.statusText = `❌ 下載失敗: ${item.error_msg}`;
+                }
+            } else {
+                // Pure client-side mode: package snapshot + summary into ZIP
+                const prevImg = currentImageBase64;
+                const prevPrefix = currentScreenshotPrefix;
+                const prevOcr = lastOcrResult;
+                currentImageBase64 = snapshotDataUrl;
+                currentScreenshotPrefix = "公告畫面";
+                lastOcrResult = { bulletin_id: item.bulletin_id, title: item.title, office: item.office };
+                await createClientSideZip(item.bulletin_id);
+                currentImageBase64 = prevImg;
+                currentScreenshotPrefix = prevPrefix;
+                lastOcrResult = prevOcr;
+                item.status = 'success';
+                item.statusText = "✅ 畫面與摘要已打包 (純前端模式)";
+            }
+        } catch (err) {
+            item.status = 'error';
+            item.error_msg = err.message || String(err);
+            item.statusText = `❌ 錯誤: ${item.error_msg}`;
+        }
+
+        updateBatchItemRow(item);
+        updateBatchStats();
+    }
+
+    isBatchRunning = false;
+    updateBatchProgress(total, total, `🎉 批次網址處理完成！共處理 ${total} 篇公告。`);
 }

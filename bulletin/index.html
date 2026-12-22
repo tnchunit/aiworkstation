@@ -116,12 +116,12 @@
                 <div class="flex items-center justify-between mb-4">
                     <div class="flex items-center space-x-2">
                         <span class="flex items-center justify-center w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-bold">1</span>
-                        <h2 class="text-base font-bold text-slate-900">上傳或拖入簽收聯圖檔</h2>
+                        <h2 class="text-base font-bold text-slate-900">上傳圖檔或貼上公告網址</h2>
                         <span class="px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center space-x-1">
-                            <span>⚡</span><span>拖入自動下載</span>
+                            <span>⚡</span><span>拖入／貼網址自動下載</span>
                         </span>
                     </div>
-                    <span class="text-xs text-slate-400">支援全畫面拖曳、剪貼簿貼上、拍照上傳</span>
+                    <span class="text-xs text-slate-400">支援拖曳圖檔、貼上公告網址、Ctrl+V 剪貼簿</span>
                 </div>
 
                 <!-- Dropzone Area -->
@@ -136,16 +136,16 @@
                         </div>
                         <div>
                             <p class="text-base font-medium text-slate-700">
-                                拖曳一張或多張圖檔至此處（支援全選拖入批次處理），或直接按 <kbd class="px-2 py-1 bg-white border border-slate-300 rounded shadow-sm text-xs font-semibold text-blue-600">Ctrl + V</kbd> 貼上截圖
+                                拖曳一張或多張圖檔至此處（支援全選拖入批次處理），或直接按 <kbd class="px-2 py-1 bg-white border border-slate-300 rounded shadow-sm text-xs font-semibold text-blue-600">Ctrl + V</kbd> 貼上截圖／公告網址
                             </p>
-                            <p class="text-xs text-emerald-600 font-semibold mt-1">✨ 批次模式已就緒：一次拉入多張截圖，全自動排隊辨識、下載附件並各自建置資料夾！</p>
+                            <p class="text-xs text-emerald-600 font-semibold mt-1">✨ 支援多圖／多網址批次處理：自動擷取公告畫面、下載附件並各自建置資料夾！</p>
                         </div>
                     </div>
 
                     <!-- Image Preview (Hidden by default) -->
                     <div id="previewContainer" class="hidden flex flex-col md:flex-row items-center justify-center gap-6 text-left">
                         <div class="relative group">
-                            <img id="imagePreview" src="" alt="截圖預覽" class="max-h-56 rounded-lg border border-slate-200 shadow-sm object-contain bg-white">
+                            <img id="imagePreview" src="" alt="畫面預覽" class="max-h-56 rounded-lg border border-slate-200 shadow-sm object-contain bg-white">
                             <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity rounded-lg flex items-center justify-center">
                                 <span class="text-white text-xs font-medium bg-black/60 px-2 py-1 rounded">點擊重新選取</span>
                             </div>
@@ -155,10 +155,41 @@
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
                                 </svg>
-                                <span>圖檔載入成功</span>
+                                <span id="previewStatusLabel">圖檔載入成功</span>
                             </div>
                             <p id="imageFileInfo" class="text-xs text-slate-500"></p>
-                            <button type="button" id="btnChangeImage" class="text-xs text-blue-600 hover:text-blue-800 underline">更換其他圖片</button>
+                            <div class="flex flex-wrap items-center gap-3 pt-1">
+                                <button type="button" id="btnDownloadPreviewImg" class="hidden px-2.5 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition-colors">
+                                    📥 單獨下載畫面圖檔
+                                </button>
+                                <button type="button" id="btnChangeImage" class="text-xs text-blue-600 hover:text-blue-800 underline">更換其他圖片</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Quick Paste Bulletin URL Bar -->
+                <div class="mt-4 pt-4 border-t border-slate-100">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2">
+                        <label for="bulletinUrlInput" class="text-xs font-bold text-slate-700 flex items-center space-x-1.5">
+                            <span class="inline-flex items-center justify-center w-5 h-5 rounded-md bg-indigo-100 text-indigo-700 text-[11px]">🔗</span>
+                            <span>貼上公告網址直接下載畫面與附件（免手動截圖，貼上即自動執行）</span>
+                        </label>
+                        <span class="text-[11px] text-slate-400">支援單一網址、多行批次網址或公告編號</span>
+                    </div>
+                    <div class="flex flex-col sm:flex-row items-stretch sm:items-start gap-2">
+                        <div class="relative flex-1">
+                            <textarea id="bulletinUrlInput" rows="1" class="w-full resize-none overflow-hidden bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 focus:border-blue-500 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all leading-normal" placeholder="貼上公告網址（貼上即自動下載畫面與附件）"></textarea>
+                        </div>
+                        <div class="flex items-center gap-2 flex-shrink-0">
+                            <button type="button" id="btnPasteUrl" class="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition-colors whitespace-nowrap flex items-center space-x-1" title="從剪貼簿讀取公告網址並自動下載">
+                                <span>📋</span>
+                                <span>貼上並下載</span>
+                            </button>
+                            <button type="button" id="btnSubmitUrl" class="px-4 py-2.5 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all whitespace-nowrap flex items-center space-x-1">
+                                <span>⚡</span>
+                                <span>下載該畫面</span>
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -439,6 +470,12 @@
                     </button>
 
                     <div class="flex items-center space-x-2">
+                        <button id="btnDownloadSnapshotImg" type="button" class="hidden px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold transition-colors flex items-center space-x-1 shadow-sm">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                            </svg>
+                            <span>下載畫面圖檔</span>
+                        </button>
                         <button id="btnDownloadZip" class="px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-semibold transition-colors flex items-center space-x-1 shadow-sm">
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
