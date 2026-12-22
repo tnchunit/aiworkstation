@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -193,6 +194,37 @@ class HubRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self._handle_get(head_only=False)
 
+    def _proxy_to_bulletin(self, method: str, body: bytes | None = None):
+        target_url = f"http://127.0.0.1:{BULLETIN_PORT}{self.path}"
+        headers = {}
+        if body is not None:
+            headers["Content-Type"] = self.headers.get("Content-Type", "application/json; charset=utf-8")
+        req = urllib.request.Request(target_url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                resp_body = resp.read()
+                self.send_response(resp.status)
+                for h_name in ("Content-Type", "Content-Disposition", "Cache-Control"):
+                    h_val = resp.headers.get(h_name)
+                    if h_val:
+                        self.send_header(h_name, h_val)
+                self.send_header("Content-Length", str(len(resp_body)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                if method != "HEAD":
+                    self.wfile.write(resp_body)
+        except urllib.error.HTTPError as err:
+            err_body = err.read()
+            self.send_response(err.code)
+            self.send_header("Content-Type", err.headers.get("Content-Type", "application/json; charset=utf-8"))
+            self.send_header("Content-Length", str(len(err_body)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(err_body)
+        except Exception as exc:
+            self._send_json({"success": False, "error": f"本機公告助手 8088 連線失敗：{exc}"}, status=502)
+
     def _handle_get(self, head_only: bool = False):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -211,6 +243,11 @@ class HubRequestHandler(BaseHTTPRequestHandler):
                     "pdf_tool_url": "/pdf-tool/index.html",
                 }
             )
+            return
+
+        # Proxy bulletin helper API requests same-origin to local 8088 server
+        if path.startswith("/api/") and not path.startswith("/api/hub/") and not path.startswith("/api/index.py"):
+            self._proxy_to_bulletin("HEAD" if head_only else "GET")
             return
 
         if path == "/pdf-tool":
@@ -272,6 +309,13 @@ class HubRequestHandler(BaseHTTPRequestHandler):
                 },
                 status=200 if ok else 500,
             )
+            return
+
+        # Proxy bulletin helper POST API requests same-origin to local 8088 server
+        if path.startswith("/api/") and not path.startswith("/api/hub/") and not path.startswith("/api/index.py"):
+            content_len = int(self.headers.get("Content-Length", "0") or "0")
+            body = self.rfile.read(content_len) if content_len > 0 else b""
+            self._proxy_to_bulletin("POST", body=body)
             return
 
         self._send_json({"success": False, "error": "Unknown endpoint"}, status=404)

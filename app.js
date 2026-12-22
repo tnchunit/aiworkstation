@@ -84,6 +84,9 @@
   function getBulletinUrlForCurrentMode() {
     const effective = getEffectiveBulletinMode();
     if (effective === 'local') {
+      if (state.hubServerMode) {
+        return './bulletin/index.html';
+      }
       return LOCAL_BULLETIN_URL;
     }
     if (state.cloudBulletinUrl) {

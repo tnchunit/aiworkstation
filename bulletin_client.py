@@ -198,24 +198,37 @@ class BulletinClient:
 
             for tr in soup.find_all('tr'):
                 text = tr.get_text(separator=' | ', strip=True)
-                if "公告單位" in text:
-                    m = re.search(r'公告單位[:：\s]*([^|]+)', text)
-                    if m: office = m.group(1).strip()
+                if "公告單位" in text or "公佈單位" in text or "公布單位" in text:
+                    m = re.search(r'公[告佈布]單位[:：\s|]*([^|]+)', text)
+                    if m and not office:
+                        office = m.group(1).strip()
                 if "公告人" in text:
-                    m = re.search(r'公告人[:：\s]*([^|]+)', text)
-                    if m: poster = m.group(1).strip()
+                    m = re.search(r'公告人[:：\s|]+(.+)$', text)
+                    if m and not poster:
+                        poster_raw = re.sub(r'\s*\|\s*', ' ', m.group(1)).strip()
+                        # Stop before next field label if present on same row
+                        poster_raw = re.split(r'(?:公[告佈布]單位|公告期間|發佈日|公文文號|受文單位)[:：]', poster_raw)[0].strip()
+                        poster = poster_raw
                 if "公告期間" in text:
-                    m = re.search(r'公告期間[:：\s]*([^|]+)', text)
-                    if m: date_range = m.group(1).strip()
-                if "發佈日" in text:
-                    m = re.search(r'發佈日[:：\s]*([^|]+)', text)
-                    if m: date_posted = m.group(1).strip()
+                    m = re.search(r'公告期間[:：\s|]*([^|]+)', text)
+                    if m and not date_range:
+                        date_range = m.group(1).strip()
+                if "發佈日" in text or "發佈時間" in text:
+                    m = re.search(r'發佈(?:日|時間)[:：\s|]*([^|]+)', text)
+                    if m and not date_posted:
+                        date_posted = m.group(1).strip()
                 if "公文文號" in text:
-                    m = re.search(r'公文文號[:：\s]*([^|]+)', text)
-                    if m: doc_no = m.group(1).strip()
-                if "受文單位" in text:
-                    m = re.search(r'受文單位[:：\s]*([^|]+)', text)
-                    if m: recipients = m.group(1).strip()
+                    m = re.search(r'公文文號[:：\s|]*([^|]+)', text)
+                    if m and not doc_no:
+                        doc_no = m.group(1).strip()
+                if "簽收" in text and not sign_status:
+                    m = re.search(r'(準時簽收|逾期簽收|已簽收|未簽收|免簽收|尚未登入)', text)
+                    if m:
+                        sign_status = m.group(1).strip()
+                if "受文單位" in text and not recipients:
+                    m = re.search(r'受文單位[:：\s|]+(.+)$', text)
+                    if m:
+                        recipients = re.sub(r'\s*\|\s*', ' ', m.group(1)).strip()
 
             # Content body
             content_html = ""
@@ -388,13 +401,20 @@ class BulletinClient:
         # 1. Copy screenshot if provided
         if screenshot_path and os.path.exists(screenshot_path):
             ext = os.path.splitext(screenshot_path)[1] or ".jpg"
-            dest_img = os.path.join(target_dir, f"簽收聯_{bid}{ext}")
+            base_name = os.path.basename(screenshot_path)
+            if base_name.startswith("公告畫面_"):
+                dest_name = f"公告畫面_{bid}{ext}"
+                file_type = "公告畫面截圖"
+            else:
+                dest_name = f"簽收聯_{bid}{ext}"
+                file_type = "簽收憑證截圖"
+            dest_img = os.path.join(target_dir, dest_name)
             try:
                 shutil.copy2(screenshot_path, dest_img)
                 downloaded_files.append({
-                    "filename": f"簽收聯_{bid}{ext}",
+                    "filename": dest_name,
                     "size": os.path.getsize(dest_img),
-                    "type": "簽收憑證截圖"
+                    "type": file_type
                 })
             except:
                 pass
