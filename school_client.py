@@ -115,12 +115,19 @@ class SchoolClient:
         try:
             r = self.session.get(url, verify=False, timeout=15)
             r.encoding = "utf-8"
+            if r.status_code >= 400:
+                return {
+                    "authenticated": False,
+                    "blocked": r.status_code in (403, 451),
+                    "http_status": r.status_code,
+                    "error": f"校網回應 HTTP {r.status_code}（可能封鎖雲端海外 IP，建議切換為「本機模式」操作）",
+                }
             soup = BeautifulSoup(r.text, "html.parser")
             if self._is_logged_in_html(r.text):
                 user_name = self._extract_user_name(soup, r.text) or self.logged_in_user or "已登入教職員"
                 self.logged_in_user = user_name
                 return {"authenticated": True, "user": user_name}
-            return {"authenticated": False}
+            return {"authenticated": False, "http_status": r.status_code}
         except Exception as e:
             return {"authenticated": False, "error": str(e)}
 
@@ -142,6 +149,18 @@ class SchoolClient:
             r = self.session.get(start_url, verify=False, timeout=20, allow_redirects=True)
             r.encoding = "utf-8"
 
+            # Follow meta-refresh or simple JS redirect if tad_login uses client-side redirect
+            for _ in range(2):
+                if r.status_code == 200 and "<form" not in r.text.lower():
+                    m_meta = re.search(r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+url=([^"\'>\s]+)', r.text, re.I)
+                    m_js = re.search(r'(?:window\.)?location(?:\.href)?\s*=\s*["\']([^"\']+)["\']', r.text, re.I)
+                    next_url = (m_meta.group(1) if m_meta else (m_js.group(1) if m_js else "")).replace("&amp;", "&").strip()
+                    if next_url:
+                        r = self.session.get(urllib.parse.urljoin(r.url, next_url), verify=False, timeout=20, allow_redirects=True)
+                        r.encoding = "utf-8"
+                        continue
+                break
+
             # Already redirected back as authenticated (unlikely on fresh session)
             if self.domain in r.url and self._is_logged_in_html(r.text):
                 soup = BeautifulSoup(r.text, "html.parser")
@@ -157,7 +176,19 @@ class SchoolClient:
             soup = BeautifulSoup(r.text, "html.parser")
             form = soup.find("form")
             if not form:
-                return {"success": False, "error": "無法取得臺南市 OpenID 登入表單"}
+                page_title = soup.title.get_text(strip=True)[:40] if soup.title else ""
+                host = urllib.parse.urlparse(r.url).hostname or r.url
+                hint = ""
+                if r.status_code in (403, 451) or "block" in r.text.lower() or "forbidden" in r.text.lower() or "denied" in r.text.lower():
+                    hint = "（對方伺服器封鎖雲端海外 IP，請改用「💻 本機模式」或下方貼上 PHPSESSID Cookie）"
+                elif host == self.domain:
+                    hint = "（校網未成功導向 OpenID，請改用下方貼上 PHPSESSID Cookie 或切換至「💻 本機模式」）"
+                return {
+                    "success": False,
+                    "http_status": r.status_code,
+                    "final_url": r.url,
+                    "error": f"無法取得臺南市 OpenID 登入表單 [HTTP {r.status_code} @ {host}{(' - ' + page_title) if page_title else ''}]{hint}",
+                }
 
             action = form.get("action") or r.url
             post_url = urllib.parse.urljoin(r.url, action)
@@ -281,6 +312,13 @@ class SchoolClient:
         try:
             r = self.session.get(form_url, verify=False, timeout=15)
             r.encoding = "utf-8"
+            if r.status_code >= 400:
+                return {
+                    "success": False,
+                    "needs_login": True,
+                    "http_status": r.status_code,
+                    "error": f"校網回應 HTTP {r.status_code}（可能封鎖雲端海外 IP，請切換至「💻 本機模式」使用轉貼校網功能）",
+                }
             soup = BeautifulSoup(r.text, "html.parser")
             form = soup.find("form", id="myForm")
             if not form:
