@@ -145,6 +145,7 @@ document.addEventListener("DOMContentLoaded", () => {
     detectEnvironment();
     setupEventListeners();
     initCloudLocalFolderPicker();
+    initSchoolRepostFeature();
 });
 
 function getApiUrl(endpoint) {
@@ -3510,4 +3511,573 @@ async function startBatchUrlProcess(bids) {
 
     isBatchRunning = false;
     updateBatchProgress(total, total, `🎉 批次網址處理完成！共處理 ${total} 篇公告。`);
+}
+
+// ==========================================
+// School Website Repost Engine (www.cges.tn.edu.tw XOOPS modules/school)
+// ==========================================
+const SCHOOL_COOKIE_KEY = "cges_school_cookie_v1";
+let schoolAuthenticated = false;
+let schoolLoggedInUser = "";
+let schoolCurrentBid = "";
+let schoolOfficialAttachments = [];
+let schoolExtraFiles = [];
+
+function getSavedSchoolCookie() {
+    try {
+        return (localStorage.getItem(SCHOOL_COOKIE_KEY) || "").trim();
+    } catch {
+        return "";
+    }
+}
+
+function saveSchoolCookie(val) {
+    try {
+        if (val) localStorage.setItem(SCHOOL_COOKIE_KEY, val.trim());
+        else localStorage.removeItem(SCHOOL_COOKIE_KEY);
+    } catch {
+        // ignore
+    }
+}
+
+function escapeSchoolHtml(str) {
+    return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
+function convertPlainTextToSchoolHtml(rawText, bid, appendSourceLink) {
+    const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+    const paragraphs = lines.map(line => {
+        const trimmed = line.trim();
+        if (!trimmed) return "";
+        const escaped = escapeSchoolHtml(trimmed).replace(
+            /(https?:\/\/[^\s<>"'，。；、）)】]+)/gi,
+            '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>'
+        );
+        return `<p>${escaped}</p>`;
+    }).filter(Boolean);
+
+    if (appendSourceLink && bid) {
+        const officialUrl = `https://bulletin.tn.edu.tw/ViewDetail.aspx?bid=${encodeURIComponent(bid)}`;
+        paragraphs.push(
+            `<p><br></p><p>📌 相關資訊請參閱：<a href="${officialUrl}" target="_blank" rel="noopener noreferrer">臺南市教育局公告（編號 ${escapeSchoolHtml(bid)}）</a></p>`
+        );
+    }
+    return paragraphs.join("\n");
+}
+
+function initSchoolRepostFeature() {
+    const modal = document.getElementById("schoolRepostModal");
+    if (!modal) return;
+
+    const btnOpenStep2 = document.getElementById("btnOpenRepostStep2");
+    const btnOpenResult = document.getElementById("btnOpenRepostResult");
+    const btnClose = document.getElementById("btnCloseSchoolRepost");
+    const btnCancel = document.getElementById("btnCancelSchoolRepost");
+
+    const authBox = document.getElementById("schoolAuthBox");
+    const authDot = document.getElementById("schoolAuthDot");
+    const authText = document.getElementById("schoolAuthText");
+    const btnToggleLogin = document.getElementById("btnToggleSchoolLoginPanel");
+    const btnLogout = document.getElementById("btnSchoolLogout");
+
+    const loginPanel = document.getElementById("schoolLoginPanel");
+    const loginUser = document.getElementById("schoolLoginUser");
+    const loginPwd = document.getElementById("schoolLoginPwd");
+    const btnTogglePwd = document.getElementById("btnToggleSchoolPwd");
+    const btnOpenIdLogin = document.getElementById("btnSchoolOpenIdLogin");
+    const loginMsg = document.getElementById("schoolLoginMsg");
+    const cookieInput = document.getElementById("schoolCookieInput");
+    const btnApplyCookie = document.getElementById("btnSchoolApplyCookie");
+
+    const metaLoading = document.getElementById("schoolMetaLoading");
+    const publishResult = document.getElementById("schoolPublishResult");
+    const publishResultTitle = document.getElementById("schoolPublishResultTitle");
+    const publishResultDetail = document.getElementById("schoolPublishResultDetail");
+    const publishedLink = document.getElementById("schoolPublishedLink");
+
+    const boardSelect = document.getElementById("schoolBoardSelect");
+    const posterSelect = document.getElementById("schoolPosterSelect");
+    const titleInput = document.getElementById("schoolTitleInput");
+    const btnTrimTitle = document.getElementById("btnTrimTitle");
+    const btnPrefixForward = document.getElementById("btnPrefixForward");
+    const contentInput = document.getElementById("schoolContentInput");
+    const appendSourceChk = document.getElementById("schoolAppendSourceLink");
+    const tagsContainer = document.getElementById("schoolTagsContainer");
+    const newTagsInput = document.getElementById("schoolNewTagsInput");
+
+    const officialAttList = document.getElementById("schoolOfficialAttList");
+    const extraFilesInput = document.getElementById("schoolExtraFilesInput");
+    const extraFilesList = document.getElementById("schoolExtraFilesList");
+    const snapshotAttRow = document.getElementById("schoolSnapshotAttRow");
+    const includeSnapshotChk = document.getElementById("schoolIncludeSnapshot");
+
+    const topTimeInput = document.getElementById("schoolTopTime");
+    const disableTimeInput = document.getElementById("schoolDisableTime");
+
+    const btnPublish = document.getElementById("btnConfirmSchoolPublish");
+    const publishSpinner = document.getElementById("schoolPublishSpinner");
+    const publishBtnText = document.getElementById("schoolPublishBtnText");
+
+    function updateSchoolAuthUI(isAuth, userName, errorHint = "") {
+        schoolAuthenticated = Boolean(isAuth);
+        schoolLoggedInUser = userName || "";
+        if (schoolAuthenticated) {
+            authBox.className = "p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border-emerald-300";
+            authDot.className = "w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse";
+            authText.textContent = `已連線校網：${schoolLoggedInUser || "已登入教職員"}（www.cges.tn.edu.tw）`;
+            authText.className = "font-bold text-emerald-800";
+            if (btnLogout) btnLogout.classList.remove("hidden");
+            if (loginPanel) loginPanel.classList.add("hidden");
+        } else {
+            authBox.className = "p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 bg-amber-50 border-amber-300";
+            authDot.className = "w-2.5 h-2.5 rounded-full bg-amber-500";
+            authText.textContent = errorHint || "尚未登入西港成功國小校網（請於下方使用 OpenID 登入）";
+            authText.className = "font-bold text-amber-800";
+            if (btnLogout) btnLogout.classList.add("hidden");
+            if (loginPanel) loginPanel.classList.remove("hidden");
+        }
+    }
+
+    function renderSchoolTags(tags) {
+        if (!tagsContainer) return;
+        if (!Array.isArray(tags) || tags.length === 0) {
+            tagsContainer.innerHTML = `<span class="text-[11px] text-slate-400">登入校網後自動載入可用標籤</span>`;
+            return;
+        }
+        tagsContainer.innerHTML = "";
+        tags.forEach(t => {
+            const label = document.createElement("label");
+            label.className = "inline-flex items-center space-x-1.5 px-2.5 py-1 bg-white border border-slate-300 hover:border-emerald-400 rounded-full text-[11px] font-medium text-slate-700 cursor-pointer select-none transition-colors";
+            label.innerHTML = `<input type="checkbox" class="school-tag-chk rounded text-emerald-600 focus:ring-emerald-500" value="${escapeSchoolHtml(t.value)}"><span>${escapeSchoolHtml(t.label)}</span>`;
+            tagsContainer.appendChild(label);
+        });
+    }
+
+    function renderSchoolPosters(posters, selectedUid) {
+        if (!posterSelect) return;
+        if (!Array.isArray(posters) || posters.length === 0) {
+            posterSelect.innerHTML = `<option value="">（登入校網後自動帶入）</option>`;
+            return;
+        }
+        posterSelect.innerHTML = "";
+        posters.forEach(p => {
+            const opt = document.createElement("option");
+            opt.value = p.uid;
+            opt.textContent = p.label;
+            if (String(p.uid) === String(selectedUid) || p.selected) {
+                opt.selected = true;
+            }
+            posterSelect.appendChild(opt);
+        });
+    }
+
+    function renderOfficialAttachments(atts, restrictedInfo = null) {
+        schoolOfficialAttachments = Array.isArray(atts) ? atts : [];
+        if (!officialAttList) return;
+        if (schoolOfficialAttachments.length === 0) {
+            if (restrictedInfo && restrictedInfo.is_restricted_attachment) {
+                officialAttList.innerHTML = `<p class="text-rose-600 text-[11px] font-semibold">⚠️ 此公告附件（${escapeSchoolHtml(restrictedInfo.restricted_filename || "受限附檔")}）屬「限簽收人員下載」，無法自動抓取；若您已手動取得檔案，可點右上角「+ 附加本機檔案」一併上傳。</p>`;
+            } else {
+                officialAttList.innerHTML = `<p class="text-slate-400 text-[11px]">（本公告無官方附件，如需附加檔案可點右上角「+ 附加本機檔案」）</p>`;
+            }
+            return;
+        }
+        officialAttList.innerHTML = "";
+        schoolOfficialAttachments.forEach((att, idx) => {
+            const row = document.createElement("label");
+            row.className = "flex items-center space-x-2 p-2 bg-white border border-slate-200 rounded-lg cursor-pointer hover:border-emerald-300 transition-colors";
+            row.innerHTML = `
+                <input type="checkbox" class="school-att-chk rounded text-emerald-600 focus:ring-emerald-500" value="${escapeSchoolHtml(att.target)}" checked>
+                <span class="truncate font-medium text-slate-800 flex-1" title="${escapeSchoolHtml(att.filename)}">${escapeSchoolHtml(att.filename || `附件${idx + 1}`)}</span>
+                <span class="text-[10px] px-1.5 py-0.5 bg-blue-50 text-blue-700 rounded font-mono">自動抓檔上傳</span>
+            `;
+            officialAttList.appendChild(row);
+        });
+    }
+
+    function renderExtraFiles() {
+        if (!extraFilesList) return;
+        if (schoolExtraFiles.length === 0) {
+            extraFilesList.classList.add("hidden");
+            extraFilesList.innerHTML = "";
+            return;
+        }
+        extraFilesList.classList.remove("hidden");
+        extraFilesList.innerHTML = "";
+        schoolExtraFiles.forEach((ef, idx) => {
+            const div = document.createElement("div");
+            div.className = "flex items-center justify-between px-2.5 py-1.5 bg-blue-50 border border-blue-200 rounded-lg text-[11px]";
+            div.innerHTML = `
+                <span class="truncate font-medium text-blue-900 pr-2">📄 ${escapeSchoolHtml(ef.filename)} (${formatBytes(ef.size)})</span>
+                <button type="button" class="text-rose-600 hover:text-rose-800 font-bold" data-remove-extra="${idx}">移除</button>
+            `;
+            extraFilesList.appendChild(div);
+        });
+        extraFilesList.querySelectorAll("[data-remove-extra]").forEach(btn => {
+            btn.addEventListener("click", () => {
+                const i = Number(btn.getAttribute("data-remove-extra"));
+                schoolExtraFiles.splice(i, 1);
+                renderExtraFiles();
+            });
+        });
+    }
+
+    function getSelectedBoardParts() {
+        const val = (boardSelect && boardSelect.value) || "2:13";
+        const [department_id = "2", page_id = "13"] = val.split(":");
+        return { department_id, page_id, zone_id: "0" };
+    }
+
+    async function loadSchoolRepostMeta(loadBulletinToo = true) {
+        if (metaLoading) metaLoading.classList.remove("hidden");
+        const { department_id, page_id, zone_id } = getSelectedBoardParts();
+        const payload = {
+            school_cookie: getSavedSchoolCookie(),
+            department_id,
+            page_id,
+            zone_id,
+            bulletin_id: loadBulletinToo ? schoolCurrentBid : "",
+            bulletin_cookie: getSavedCookie()
+        };
+
+        try {
+            const res = await fetch(getApiUrl("/api/school/meta"), {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (metaLoading) metaLoading.classList.add("hidden");
+
+            if (data && data.authenticated) {
+                updateSchoolAuthUI(true, data.user);
+                renderSchoolPosters(data.posters, data.selected_uid);
+                renderSchoolTags(data.tags);
+            } else {
+                updateSchoolAuthUI(false, "", data && data.error && getSavedSchoolCookie() ? data.error : "");
+                renderSchoolPosters([], "");
+                renderSchoolTags([]);
+            }
+
+            if (loadBulletinToo && data && data.bulletin && data.bulletin.success && !data.bulletin.needs_login) {
+                const b = data.bulletin;
+                if (b.title) titleInput.value = b.title;
+                if (b.content_text) contentInput.value = b.content_text;
+                renderOfficialAttachments(b.attachments || [], b);
+
+                // Suggest disable_time from date_range end date if present (e.g. "2026/12/22~2027/01/29")
+                if (b.date_range && disableTimeInput && !disableTimeInput.value) {
+                    const mEnd = b.date_range.match(/~\s*(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+                    if (mEnd) {
+                        const y = mEnd[1];
+                        const mo = String(mEnd[2]).padStart(2, "0");
+                        const d = String(mEnd[3]).padStart(2, "0");
+                        disableTimeInput.placeholder = `例如 ${y}-${mo}-${d} 23:59:59（留空則不下架）`;
+                    }
+                }
+            } else if (loadBulletinToo && data && data.bulletin && data.bulletin.needs_login) {
+                if (!contentInput.value.trim()) {
+                    contentInput.value = "（此為教網內部公告，尚未在教育公告助手登入教網帳號，請先登入教網或直接於此編輯內文。）";
+                }
+            }
+        } catch (err) {
+            if (metaLoading) metaLoading.classList.add("hidden");
+            updateSchoolAuthUI(false, "", "無法連線至校網 API（請確認目前為 Vercel 雲端或本機整合伺服器模式）");
+        }
+    }
+
+    function openSchoolRepostModal() {
+        const bid = (inputBulletinId && inputBulletinId.value.trim()) || (lastOcrResult && lastOcrResult.bulletin_id) || "";
+        if (!bid) {
+            alert("請先辨識或輸入公告編號，再轉貼至校網！");
+            return;
+        }
+        schoolCurrentBid = bid;
+        schoolExtraFiles = [];
+        renderExtraFiles();
+
+        if (publishResult) publishResult.classList.add("hidden");
+        if (loginMsg) loginMsg.textContent = "";
+        if (loginUser) loginUser.value = (currentConfig && currentConfig.username) || "chuntn";
+        if (loginPwd) loginPwd.value = "";
+        if (cookieInput) cookieInput.value = "";
+        if (newTagsInput) newTagsInput.value = "";
+        if (topTimeInput) topTimeInput.value = "";
+        if (disableTimeInput) disableTimeInput.value = "";
+
+        // Pre-fill immediate fallback title from Step 2 before live fetch completes
+        const displayedTitle = ocrTitleDisplay ? ocrTitleDisplay.textContent.trim() : "";
+        titleInput.value = (displayedTitle && !displayedTitle.startsWith("（") && !displayedTitle.startsWith("(") && displayedTitle !== "--")
+            ? displayedTitle
+            : ((lastOcrResult && lastOcrResult.title) || "");
+        contentInput.value = "";
+        renderOfficialAttachments([]);
+
+        if (snapshotAttRow) {
+            if (currentImageBase64) {
+                snapshotAttRow.classList.remove("hidden");
+                if (includeSnapshotChk) includeSnapshotChk.checked = false;
+            } else {
+                snapshotAttRow.classList.add("hidden");
+            }
+        }
+
+        document.body.classList.add("overflow-hidden");
+        modal.classList.remove("hidden");
+        loadSchoolRepostMeta(true);
+    }
+
+    function closeSchoolRepostModal() {
+        document.body.classList.remove("overflow-hidden");
+        modal.classList.add("hidden");
+    }
+
+    if (btnOpenStep2) btnOpenStep2.addEventListener("click", openSchoolRepostModal);
+    if (btnOpenResult) btnOpenResult.addEventListener("click", openSchoolRepostModal);
+    if (btnClose) btnClose.addEventListener("click", closeSchoolRepostModal);
+    if (btnCancel) btnCancel.addEventListener("click", closeSchoolRepostModal);
+
+    if (btnToggleLogin) {
+        btnToggleLogin.addEventListener("click", () => {
+            if (loginPanel) loginPanel.classList.toggle("hidden");
+        });
+    }
+
+    if (btnLogout) {
+        btnLogout.addEventListener("click", () => {
+            saveSchoolCookie("");
+            updateSchoolAuthUI(false);
+            renderSchoolPosters([], "");
+            renderSchoolTags([]);
+        });
+    }
+
+    if (btnTogglePwd && loginPwd) {
+        btnTogglePwd.addEventListener("click", () => {
+            if (loginPwd.type === "password") {
+                loginPwd.type = "text";
+                btnTogglePwd.textContent = "🙈";
+            } else {
+                loginPwd.type = "password";
+                btnTogglePwd.textContent = "👁️";
+            }
+        });
+    }
+
+    async function doSchoolLogin(payload, triggerBtn) {
+        if (triggerBtn) triggerBtn.disabled = true;
+        if (loginMsg) {
+            loginMsg.className = "text-xs font-semibold text-blue-600 animate-pulse";
+            loginMsg.textContent = "正在驗證西港成功國小校網登入...";
+        }
+        try {
+            const res = await fetch(getApiUrl("/api/school/login"), {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (triggerBtn) triggerBtn.disabled = false;
+
+            if (data && data.success) {
+                if (data.cookie) saveSchoolCookie(data.cookie);
+                if (loginPwd) loginPwd.value = "";
+                if (loginMsg) {
+                    loginMsg.className = "text-xs font-semibold text-emerald-600";
+                    loginMsg.textContent = data.message || "登入成功！";
+                }
+                await loadSchoolRepostMeta(false);
+            } else {
+                if (loginMsg) {
+                    loginMsg.className = "text-xs font-semibold text-rose-600";
+                    loginMsg.textContent = (data && data.error) || "登入失敗，請確認帳密或 Cookie";
+                }
+            }
+        } catch (err) {
+            if (triggerBtn) triggerBtn.disabled = false;
+            if (loginMsg) {
+                loginMsg.className = "text-xs font-semibold text-rose-600";
+                loginMsg.textContent = "連線失敗：" + err;
+            }
+        }
+    }
+
+    if (btnOpenIdLogin) {
+        btnOpenIdLogin.addEventListener("click", () => {
+            const u = (loginUser && loginUser.value.trim()) || "";
+            const p = (loginPwd && loginPwd.value.trim()) || "";
+            if (!u || !p) {
+                if (loginMsg) {
+                    loginMsg.className = "text-xs font-semibold text-rose-600";
+                    loginMsg.textContent = "請輸入 OpenID 帳號與密碼！";
+                }
+                if (loginPwd) loginPwd.focus();
+                return;
+            }
+            doSchoolLogin({ username: u, password: p }, btnOpenIdLogin);
+        });
+    }
+
+    if (loginPwd) {
+        loginPwd.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" && btnOpenIdLogin) btnOpenIdLogin.click();
+        });
+    }
+
+    if (btnApplyCookie) {
+        btnApplyCookie.addEventListener("click", () => {
+            const c = (cookieInput && cookieInput.value.trim()) || "";
+            if (!c) {
+                if (loginMsg) {
+                    loginMsg.className = "text-xs font-semibold text-rose-600";
+                    loginMsg.textContent = "請先貼上 PHPSESSID Cookie！";
+                }
+                return;
+            }
+            doSchoolLogin({ cookie: c }, btnApplyCookie);
+        });
+    }
+
+    if (boardSelect) {
+        boardSelect.addEventListener("change", () => {
+            if (schoolAuthenticated) loadSchoolRepostMeta(false);
+        });
+    }
+
+    if (btnTrimTitle) {
+        btnTrimTitle.addEventListener("click", () => {
+            titleInput.value = titleInput.value
+                .replace(/[，,、\s]*(?:詳如說明[，,]?)?\s*請查照[。.]?\s*$/g, "")
+                .trim();
+        });
+    }
+
+    if (btnPrefixForward) {
+        btnPrefixForward.addEventListener("click", () => {
+            const cur = titleInput.value.trim();
+            if (cur && !cur.startsWith("【轉知】")) {
+                titleInput.value = "【轉知】" + cur;
+            }
+        });
+    }
+
+    if (extraFilesInput) {
+        extraFilesInput.addEventListener("change", async (e) => {
+            const files = Array.from(e.target.files || []);
+            for (const f of files) {
+                try {
+                    const b64 = await readFileAsBase64(f);
+                    schoolExtraFiles.push({
+                        filename: f.name,
+                        type: f.type || "application/octet-stream",
+                        size: f.size,
+                        base64: b64
+                    });
+                } catch {
+                    // ignore unreadable file
+                }
+            }
+            extraFilesInput.value = "";
+            renderExtraFiles();
+        });
+    }
+
+    if (btnPublish) {
+        btnPublish.addEventListener("click", async () => {
+            if (!schoolAuthenticated || !getSavedSchoolCookie()) {
+                if (loginPanel) loginPanel.classList.remove("hidden");
+                alert("請先於上方登入西港成功國小校網（OpenID 或 PHPSESSID Cookie）！");
+                if (loginPwd) loginPwd.focus();
+                return;
+            }
+            const title = (titleInput && titleInput.value.trim()) || "";
+            if (!title) {
+                alert("請輸入校網公告標題！");
+                if (titleInput) titleInput.focus();
+                return;
+            }
+
+            const { department_id, page_id, zone_id } = getSelectedBoardParts();
+            const enableRadio = modal.querySelector('input[name="schoolEnableMode"]:checked');
+            const enable = !enableRadio || enableRadio.value === "1";
+            const selectedTags = Array.from(modal.querySelectorAll(".school-tag-chk:checked")).map(el => el.value);
+            const selectedTargets = Array.from(modal.querySelectorAll(".school-att-chk:checked")).map(el => el.value);
+            const contentHtml = convertPlainTextToSchoolHtml(
+                contentInput ? contentInput.value : "",
+                schoolCurrentBid,
+                Boolean(appendSourceChk && appendSourceChk.checked)
+            );
+
+            btnPublish.disabled = true;
+            if (publishSpinner) publishSpinner.classList.remove("hidden");
+            if (publishBtnText) publishBtnText.textContent = "正在上傳附件並發佈至校網...";
+            if (publishResult) publishResult.classList.add("hidden");
+
+            try {
+                const res = await fetch(getApiUrl("/api/school/publish"), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        school_cookie: getSavedSchoolCookie(),
+                        bulletin_id: schoolCurrentBid,
+                        bulletin_cookie: getSavedCookie(),
+                        department_id,
+                        page_id,
+                        zone_id,
+                        title,
+                        content_html: contentHtml,
+                        uid: (posterSelect && posterSelect.value) || "",
+                        enable,
+                        tags: selectedTags,
+                        new_tags: (newTagsInput && newTagsInput.value.trim()) || "",
+                        top_time: (topTimeInput && topTimeInput.value.trim()) || "",
+                        disable_time: (disableTimeInput && disableTimeInput.value.trim()) || "",
+                        selected_attachment_targets: selectedTargets,
+                        include_snapshot_image: Boolean(includeSnapshotChk && includeSnapshotChk.checked && currentImageBase64),
+                        snapshot_base64: (includeSnapshotChk && includeSnapshotChk.checked) ? currentImageBase64 : "",
+                        snapshot_filename: `${currentScreenshotPrefix}_${schoolCurrentBid}.jpg`,
+                        extra_files: schoolExtraFiles
+                    })
+                });
+                const data = await res.json();
+                btnPublish.disabled = false;
+                if (publishSpinner) publishSpinner.classList.add("hidden");
+                if (publishBtnText) publishBtnText.textContent = "📢 確認轉貼至校網";
+
+                if (data && data.success) {
+                    if (publishResult) publishResult.classList.remove("hidden");
+                    if (publishResultTitle) {
+                        publishResultTitle.textContent = data.enabled
+                            ? "已成功發佈至西港成功國小校網！"
+                            : "已存為校網停用草稿（不公開）！";
+                    }
+                    const uploaded = Array.isArray(data.uploaded_files) ? data.uploaded_files : [];
+                    if (publishResultDetail) {
+                        publishResultDetail.textContent = uploaded.length > 0
+                            ? `已自動上傳 ${uploaded.length} 個附件：${uploaded.map(f => f.filename).join("、")}`
+                            : "已完整送出公告標題與內文（無夾帶附件）。";
+                    }
+                    if (publishedLink && data.post_url) {
+                        publishedLink.href = data.post_url;
+                    }
+                    publishResult.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                } else {
+                    if (data && data.needs_login) {
+                        saveSchoolCookie("");
+                        updateSchoolAuthUI(false, "", data.error || "校網登入工作階段已過期，請重新登入");
+                    }
+                    alert("轉貼至校網失敗：" + ((data && data.error) || "未知錯誤"));
+                }
+            } catch (err) {
+                btnPublish.disabled = false;
+                if (publishSpinner) publishSpinner.classList.add("hidden");
+                if (publishBtnText) publishBtnText.textContent = "📢 確認轉貼至校網";
+                alert("轉貼連線異常：" + err);
+            }
+        });
+    }
 }

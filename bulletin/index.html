@@ -366,6 +366,11 @@
                         <span>直接開啟官方公告網頁</span>
                     </button>
 
+                    <button id="btnOpenRepostStep2" type="button" class="px-5 py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl font-bold shadow-md shadow-emerald-500/20 hover:shadow-lg transition-all flex items-center space-x-1.5 text-sm">
+                        <span>📢</span>
+                        <span>轉貼至校網</span>
+                    </button>
+
                     <button id="btnFetchAndDownload" class="px-6 py-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl font-bold shadow-md shadow-blue-500/20 hover:shadow-lg transition-all flex items-center space-x-2 text-sm">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
@@ -469,7 +474,11 @@
                         <span>處理下一張公告截圖</span>
                     </button>
 
-                    <div class="flex items-center space-x-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button id="btnOpenRepostResult" type="button" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center space-x-1 shadow-sm">
+                            <span>📢</span>
+                            <span>轉貼至校網</span>
+                        </button>
                         <button id="btnDownloadSnapshotImg" type="button" class="hidden px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold transition-colors flex items-center space-x-1 shadow-sm">
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
@@ -627,6 +636,223 @@
             </div>
             <div id="historyList" class="p-6 overflow-y-auto space-y-3 flex-1">
                 <!-- History Items -->
+            </div>
+        </div>
+    </div>
+
+    <!-- School Website Repost Modal (cges.tn.edu.tw XOOPS modules/school) -->
+    <div id="schoolRepostModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]" style="transform: translateZ(0); will-change: transform;">
+            <div class="px-6 py-4 bg-gradient-to-r from-emerald-600 to-teal-600 text-white flex items-center justify-between flex-shrink-0">
+                <div class="flex items-center space-x-2.5">
+                    <span class="w-8 h-8 rounded-lg bg-white/20 flex items-center justify-center text-base">📢</span>
+                    <div>
+                        <h3 class="font-bold text-base leading-tight">轉貼公告至西港成功國小校網</h3>
+                        <p class="text-[11px] text-emerald-100">自動帶入標題、內文與官方附件，一鍵發佈至 www.cges.tn.edu.tw</p>
+                    </div>
+                </div>
+                <button id="btnCloseSchoolRepost" type="button" class="text-white/80 hover:text-white p-1">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+
+            <div class="p-6 space-y-4 text-xs overflow-y-auto flex-1">
+                <!-- School Auth Status Bar -->
+                <div id="schoolAuthBox" class="p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 bg-slate-50 border-slate-200">
+                    <div class="flex items-center space-x-2">
+                        <span id="schoolAuthDot" class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+                        <span id="schoolAuthText" class="font-bold text-slate-800">正在檢查校網連線狀態...</span>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <button id="btnToggleSchoolLoginPanel" type="button" class="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg text-[11px] font-semibold text-slate-700 transition-colors">
+                            登入／切換帳號
+                        </button>
+                        <button id="btnSchoolLogout" type="button" class="hidden px-2.5 py-1 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg text-[11px] font-semibold text-rose-600 transition-colors">
+                            清除憑證
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Inline School OpenID / Cookie Login Panel -->
+                <div id="schoolLoginPanel" class="hidden p-4 bg-amber-50/80 border border-amber-200 rounded-xl space-y-3">
+                    <div class="font-bold text-amber-900 flex items-center justify-between">
+                        <span>🔑 使用臺南市 OpenID 登入西港成功國小校網</span>
+                        <span class="text-[11px] font-normal text-amber-700">與教網公告同一組帳密</span>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">OpenID 帳號</label>
+                            <div class="flex items-center">
+                                <input type="text" id="schoolLoginUser" class="w-full bg-white border border-amber-300 rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="chuntn">
+                                <span class="text-[11px] text-slate-400 ml-1.5 font-mono whitespace-nowrap">@tn.edu.tw</span>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">OpenID 密碼</label>
+                            <div class="relative">
+                                <input type="password" id="schoolLoginPwd" class="w-full bg-white border border-amber-300 rounded-lg px-2.5 py-2 pr-9 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="請輸入教網 OpenID 密碼">
+                                <button type="button" id="btnToggleSchoolPwd" class="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600 text-xs" title="顯示/隱藏密碼">👁️</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <button id="btnSchoolOpenIdLogin" type="button" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs shadow-sm transition-colors">
+                            立即登入校網
+                        </button>
+                        <span id="schoolLoginMsg" class="text-xs font-semibold text-slate-600"></span>
+                    </div>
+
+                    <details class="pt-2 border-t border-amber-200/70">
+                        <summary class="cursor-pointer text-[11px] font-semibold text-amber-800 hover:text-amber-950">進階選項：貼上瀏覽器 PHPSESSID Cookie（免打密碼）</summary>
+                        <div class="mt-2 space-y-2">
+                            <p class="text-[11px] text-slate-600 leading-relaxed">
+                                因校網 <code>PHPSESSID</code> 為 HttpOnly Cookie，請在已登入校網的分頁按 <b>F12</b> → <b>Application（應用程式）</b> → <b>Cookies</b> → <b>https://www.cges.tn.edu.tw</b>，複製 <b>PHPSESSID</b> 的值貼到下方：
+                            </p>
+                            <div class="flex items-center space-x-2">
+                                <input type="text" id="schoolCookieInput" class="flex-1 bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-[11px]" placeholder="貼上 PHPSESSID 值或 PHPSESSID=...">
+                                <button id="btnSchoolApplyCookie" type="button" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-800 text-white font-bold rounded-lg text-xs whitespace-nowrap">驗證套用</button>
+                            </div>
+                        </div>
+                    </details>
+                </div>
+
+                <!-- Repost Loading Notice -->
+                <div id="schoolMetaLoading" class="hidden p-3 bg-blue-50 border border-blue-200 rounded-xl flex items-center space-x-2 text-blue-800 font-semibold">
+                    <svg class="animate-spin w-4 h-4 text-blue-600" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+                    </svg>
+                    <span>正在讀取校網表單與教育局公告完整內文...</span>
+                </div>
+
+                <!-- Publish Success Result Banner -->
+                <div id="schoolPublishResult" class="hidden p-4 bg-emerald-50 border-2 border-emerald-300 rounded-xl space-y-2.5">
+                    <div class="flex items-center space-x-2 text-emerald-900 font-bold text-sm">
+                        <span>🎉</span>
+                        <span id="schoolPublishResultTitle">已成功轉貼至西港成功國小校網！</span>
+                    </div>
+                    <p id="schoolPublishResultDetail" class="text-xs text-emerald-800"></p>
+                    <div class="flex flex-wrap gap-2 pt-1">
+                        <a id="schoolPublishedLink" href="https://www.cges.tn.edu.tw/modules/school/index.php?op=all_news" target="_blank" class="inline-flex items-center px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs shadow-sm transition-colors">
+                            ↗ 立即前往校網查看該篇公告
+                        </a>
+                    </div>
+                </div>
+
+                <!-- Main Repost Form -->
+                <div id="schoolRepostFormSection" class="space-y-3.5">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label for="schoolBoardSelect" class="block font-bold text-slate-700 mb-1">發佈處室／版面</label>
+                            <select id="schoolBoardSelect" class="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                                <option value="2:13">教務處・校園公告</option>
+                                <option value="3:23">總務處・校園公告</option>
+                                <option value="4:33">人事室・校園公告</option>
+                                <option value="5:43">會計室・校園公告</option>
+                                <option value="6:52">幼兒園・校園公告</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="schoolPosterSelect" class="block font-bold text-slate-700 mb-1">發佈者身分</label>
+                            <select id="schoolPosterSelect" class="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                                <option value="">（登入校網後自動帶入）</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="flex items-center justify-between mb-1">
+                            <label for="schoolTitleInput" class="font-bold text-slate-700">公告標題</label>
+                            <div class="flex items-center space-x-1.5">
+                                <button type="button" id="btnTrimTitle" class="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded text-[11px] font-medium">去「請查照。」</button>
+                                <button type="button" id="btnPrefixForward" class="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded text-[11px] font-medium">加【轉知】</button>
+                            </div>
+                        </div>
+                        <input type="text" id="schoolTitleInput" class="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="請輸入校網公告標題">
+                    </div>
+
+                    <div>
+                        <div class="flex items-center justify-between mb-1">
+                            <label for="schoolContentInput" class="font-bold text-slate-700">公告內文</label>
+                            <label class="inline-flex items-center space-x-1.5 text-[11px] text-slate-600 cursor-pointer">
+                                <input type="checkbox" id="schoolAppendSourceLink" checked class="rounded text-emerald-600 focus:ring-emerald-500">
+                                <span>文末附上教育局公告連結</span>
+                            </label>
+                        </div>
+                        <textarea id="schoolContentInput" rows="6" class="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="公告內文將由教育局公告自動帶入，可自由增刪微調"></textarea>
+                    </div>
+
+                    <!-- Tags -->
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1.5">校網標籤（可複選）</label>
+                        <div id="schoolTagsContainer" class="flex flex-wrap gap-1.5">
+                            <span class="text-[11px] text-slate-400">登入校網後自動載入可用標籤</span>
+                        </div>
+                        <input type="text" id="schoolNewTagsInput" class="mt-2 w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-[11px] focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="選填：輸入新標籤，多個標籤用半形逗號 , 隔開（僅管理員可用）">
+                    </div>
+
+                    <!-- Attachments -->
+                    <div class="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                        <div class="flex items-center justify-between">
+                            <span class="font-bold text-slate-700">📎 一併自動上傳至校網之附件</span>
+                            <label class="px-2.5 py-1 bg-white hover:bg-blue-50 border border-slate-300 rounded-lg text-[11px] font-semibold text-blue-700 cursor-pointer transition-colors">
+                                + 附加本機檔案
+                                <input type="file" id="schoolExtraFilesInput" multiple class="hidden">
+                            </label>
+                        </div>
+                        <div id="schoolOfficialAttList" class="space-y-1.5 text-xs">
+                            <p class="text-slate-400 text-[11px]">（本公告無官方附件）</p>
+                        </div>
+                        <div id="schoolExtraFilesList" class="hidden space-y-1 pt-1 border-t border-slate-200"></div>
+                        <label id="schoolSnapshotAttRow" class="hidden flex items-center space-x-2 pt-1.5 border-t border-slate-200 text-[11px] text-slate-700 cursor-pointer">
+                            <input type="checkbox" id="schoolIncludeSnapshot" class="rounded text-emerald-600 focus:ring-emerald-500">
+                            <span>一併上傳目前已擷取的公告畫面圖檔（JPG）</span>
+                        </label>
+                    </div>
+
+                    <!-- Publish Mode & Schedule -->
+                    <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <div class="flex items-center space-x-4">
+                            <label class="inline-flex items-center space-x-1.5 cursor-pointer font-semibold text-slate-800">
+                                <input type="radio" name="schoolEnableMode" value="1" checked class="text-emerald-600 focus:ring-emerald-500">
+                                <span>✅ 立即啟用發佈</span>
+                            </label>
+                            <label class="inline-flex items-center space-x-1.5 cursor-pointer font-medium text-slate-600">
+                                <input type="radio" name="schoolEnableMode" value="0" class="text-amber-600 focus:ring-amber-500">
+                                <span>📝 先存為停用草稿（不公開）</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <details class="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                        <summary class="cursor-pointer font-bold text-slate-600 text-[11px]">⏱️ 進階時間設定（結束置頂時間／下架時間，選填）</summary>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2.5">
+                            <div>
+                                <label for="schoolTopTime" class="block text-[11px] font-semibold text-slate-600 mb-1">結束置頂時間（留空不置頂）</label>
+                                <input type="text" id="schoolTopTime" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-[11px]" placeholder="YYYY-MM-DD HH:mm:ss">
+                            </div>
+                            <div>
+                                <label for="schoolDisableTime" class="block text-[11px] font-semibold text-slate-600 mb-1">下架時間（留空不下架）</label>
+                                <input type="text" id="schoolDisableTime" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-[11px]" placeholder="YYYY-MM-DD HH:mm:ss">
+                            </div>
+                        </div>
+                    </details>
+                </div>
+            </div>
+
+            <div class="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+                <a href="https://www.cges.tn.edu.tw/modules/school/index.php?department_id=2&zone_id=0&page_id=13&type=news" target="_blank" class="text-xs font-semibold text-slate-500 hover:text-emerald-700 flex items-center space-x-1">
+                    <span>↗ 開啟校網最新消息</span>
+                </a>
+                <div class="flex items-center space-x-2">
+                    <button id="btnCancelSchoolRepost" type="button" class="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-200 rounded-lg transition-colors">關閉</button>
+                    <button id="btnConfirmSchoolPublish" type="button" class="px-5 py-2 text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-50 rounded-lg shadow transition-all flex items-center space-x-1.5">
+                        <span id="schoolPublishSpinner" class="hidden animate-spin">⌛</span>
+                        <span id="schoolPublishBtnText">📢 確認轉貼至校網</span>
+                    </button>
+                </div>
             </div>
         </div>
     </div>
