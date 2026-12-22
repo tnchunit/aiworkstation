@@ -1,3 +1,4 @@
+import base64
 import json
 import mimetypes
 import os
@@ -9,6 +10,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from bulletin_client import BulletinClient
+from school_client import SchoolClient, DEFAULT_SCHOOL_BOARDS
 
 if sys.platform == "win32":
     try:
@@ -279,6 +283,7 @@ class HubRequestHandler(BaseHTTPRequestHandler):
         blocked_paths = {
             "/server.py",
             "/bulletin_client.py",
+            "/school_client.py",
             "/requirements.txt",
             "/vercel.json",
             "/config.json",
@@ -311,6 +316,17 @@ class HubRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        # Local Hub direct handlers for /api/school/* (matches Vercel api/index.py)
+        if path.startswith("/api/school/"):
+            content_len = int(self.headers.get("Content-Length", "0") or "0")
+            raw_body = self.rfile.read(content_len) if content_len > 0 else b""
+            try:
+                req_data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            except Exception:
+                req_data = {}
+            self._handle_school_api(path, req_data)
+            return
+
         # Proxy bulletin helper POST API requests same-origin to local 8088 server
         if path.startswith("/api/") and not path.startswith("/api/hub/") and not path.startswith("/api/index.py"):
             content_len = int(self.headers.get("Content-Length", "0") or "0")
@@ -319,6 +335,167 @@ class HubRequestHandler(BaseHTTPRequestHandler):
             return
 
         self._send_json({"success": False, "error": "Unknown endpoint"}, status=404)
+
+    def _get_local_bulletin_cookie(self, provided_cookie: str = "") -> str:
+        if provided_cookie:
+            return provided_cookie.strip()
+        cfg_path = os.path.join(BULLETIN_DIR, "config.json")
+        if os.path.isfile(cfg_path):
+            try:
+                with open(cfg_path, "r", encoding="utf-8") as fh:
+                    return (json.load(fh).get("cookie") or "").strip()
+            except Exception:
+                pass
+        return ""
+
+    def _handle_school_api(self, path: str, req_data: dict):
+        if path == "/api/school/login":
+            user = (req_data.get("username") or "").strip()
+            pwd = (req_data.get("password") or "").strip()
+            cookie_str = (req_data.get("cookie") or "").strip()
+
+            sc = SchoolClient()
+            if cookie_str:
+                sc.set_cookie_string(cookie_str)
+                auth_res = sc.check_auth_status()
+                if auth_res.get("authenticated"):
+                    u_name = auth_res.get("user", "已登入教職員")
+                    self._send_json({
+                        "success": True,
+                        "message": f"校網 Cookie 驗證有效！已驗證身分：{u_name}",
+                        "user": u_name,
+                        "cookie": sc.get_cookies_string() or cookie_str,
+                        "boards": DEFAULT_SCHOOL_BOARDS,
+                    })
+                else:
+                    self._send_json({
+                        "success": False,
+                        "error": "校網 Cookie 憑證無效或已過期（PHPSESSID 為 HttpOnly，請從開發者工具 Application → Cookies 複製，或直接使用上方 OpenID 帳密登入）",
+                    })
+                return
+
+            if not user or not pwd:
+                self._send_json({"success": False, "error": "請輸入 OpenID 帳號與密碼"}, status=400)
+                return
+
+            login_res = sc.login_openid(user, pwd)
+            if login_res.get("success"):
+                login_res["boards"] = DEFAULT_SCHOOL_BOARDS
+            self._send_json(login_res)
+            return
+
+        if path == "/api/school/meta":
+            sc_cookie = (req_data.get("school_cookie") or req_data.get("cookie") or "").strip()
+            dep_id = str(req_data.get("department_id") or "2").strip()
+            page_id = str(req_data.get("page_id") or "13").strip()
+            zone_id = str(req_data.get("zone_id") or "0").strip()
+            bid = str(req_data.get("bulletin_id") or "").strip()
+            b_cookie = self._get_local_bulletin_cookie(req_data.get("bulletin_cookie") or "")
+
+            result = {"boards": DEFAULT_SCHOOL_BOARDS}
+            if bid:
+                bc = BulletinClient()
+                if b_cookie:
+                    bc.set_cookie_string(b_cookie)
+                b_info = bc.get_bulletin_detail(bid)
+                if b_info.get("success"):
+                    b_info.pop("html_raw", None)
+                result["bulletin"] = b_info
+
+            if not sc_cookie:
+                result.update({"success": True, "authenticated": False, "needs_login": True})
+                self._send_json(result)
+                return
+
+            sc = SchoolClient()
+            sc.set_cookie_string(sc_cookie)
+            meta = sc.get_create_form_meta(department_id=dep_id, page_id=page_id, zone_id=zone_id)
+            if meta.get("success"):
+                meta.pop("token", None)
+                result.update(meta)
+                self._send_json(result)
+            else:
+                result.update({
+                    "success": True,
+                    "authenticated": False,
+                    "needs_login": True,
+                    "error": meta.get("error", "校網登入狀態已失效，請重新登入"),
+                })
+                self._send_json(result)
+            return
+
+        if path == "/api/school/publish":
+            sc_cookie = (req_data.get("school_cookie") or "").strip()
+            if not sc_cookie:
+                self._send_json({"success": False, "needs_login": True, "error": "請先登入西港成功國小校網帳號"}, status=401)
+                return
+
+            title = (req_data.get("title") or "").strip()
+            content_html = req_data.get("content_html") or ""
+            dep_id = str(req_data.get("department_id") or "2").strip()
+            page_id = str(req_data.get("page_id") or "13").strip()
+            zone_id = str(req_data.get("zone_id") or "0").strip()
+            uid = str(req_data.get("uid") or "").strip()
+            enable = bool(req_data.get("enable", True))
+            tags = req_data.get("tags") or []
+            new_tags = (req_data.get("new_tags") or "").strip()
+            top_time = (req_data.get("top_time") or "").strip()
+            disable_time = (req_data.get("disable_time") or "").strip()
+            groups = req_data.get("groups") or []
+
+            upload_files = []
+            bid = str(req_data.get("bulletin_id") or "").strip()
+            selected_targets = req_data.get("selected_attachment_targets")
+            b_cookie = self._get_local_bulletin_cookie(req_data.get("bulletin_cookie") or "")
+            if bid and isinstance(selected_targets, list) and len(selected_targets) > 0:
+                bc = BulletinClient()
+                if b_cookie:
+                    bc.set_cookie_string(b_cookie)
+                upload_files.extend(bc.fetch_attachment_bytes(bid, selected_targets=selected_targets))
+
+            if req_data.get("include_snapshot_image") and req_data.get("snapshot_base64"):
+                img_b64 = req_data.get("snapshot_base64")
+                if "," in img_b64:
+                    img_b64 = img_b64.split(",", 1)[1]
+                try:
+                    img_bytes = base64.b64decode(img_b64)
+                    snap_name = (req_data.get("snapshot_filename") or f"公告畫面_{bid or '截圖'}.jpg").strip()
+                    upload_files.append((snap_name, img_bytes, "image/jpeg"))
+                except Exception:
+                    pass
+
+            for ef in (req_data.get("extra_files") or []):
+                fname = (ef.get("filename") or "").strip()
+                fb64 = ef.get("base64") or ""
+                if fname and fb64:
+                    if "," in fb64:
+                        fb64 = fb64.split(",", 1)[1]
+                    try:
+                        upload_files.append((fname, base64.b64decode(fb64), ef.get("type") or "application/octet-stream"))
+                    except Exception:
+                        pass
+
+            sc = SchoolClient()
+            sc.set_cookie_string(sc_cookie)
+            pub_res = sc.publish_news(
+                title=title,
+                content_html=content_html,
+                department_id=dep_id,
+                page_id=page_id,
+                zone_id=zone_id,
+                uid=uid,
+                enable=enable,
+                tags=tags,
+                new_tags=new_tags,
+                top_time=top_time,
+                disable_time=disable_time,
+                groups=groups,
+                attachments=upload_files,
+            )
+            self._send_json(pub_res)
+            return
+
+        self._send_json({"success": False, "error": "未知的校網 API 路徑"}, status=404)
 
 
 def main():

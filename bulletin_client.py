@@ -563,3 +563,80 @@ class BulletinClient:
             "date_posted": info.get("date_posted", ""),
             "rules": info.get("rules", [])
         }
+
+    def fetch_attachment_bytes(self, bid, selected_targets=None, cookie_str=None):
+        """
+        Fetches selected official attachments from bulletin.tn.edu.tw into memory.
+        Returns list of (filename, bytes, content_type).
+        """
+        if cookie_str:
+            self.set_cookie_string(cookie_str)
+
+        bid = str(bid).strip()
+        info = self.get_bulletin_detail(bid)
+        if not info.get("success") or info.get("needs_login"):
+            return []
+
+        attachments = info.get("attachments") or []
+        if not attachments or not info.get("html_raw"):
+            return []
+
+        allowed_targets = set(selected_targets) if selected_targets is not None else None
+        soup = BeautifulSoup(info["html_raw"], "html.parser")
+        form = soup.find("form")
+        if not form:
+            return []
+
+        action = form.get("action", f"./ViewDetail.aspx?bid={bid}")
+        post_url = urllib.parse.urljoin(f"{BASE_URL}/ViewDetail.aspx?bid={bid}", action)
+
+        base_data = {}
+        for inp in form.find_all("input"):
+            name = inp.get("name")
+            val = inp.get("value", "")
+            if name and inp.get("type") not in ["submit", "image"]:
+                base_data[name] = val
+
+        results = []
+        for idx, att in enumerate(attachments):
+            if allowed_targets is not None and att.get("target") not in allowed_targets:
+                continue
+            data = dict(base_data)
+            data["__EVENTTARGET"] = att["target"]
+            data["__EVENTARGUMENT"] = ""
+            try:
+                att_res = self.session.post(
+                    post_url,
+                    data=data,
+                    headers={"Referer": f"{BASE_URL}/ViewDetail.aspx?bid={bid}", "Origin": BASE_URL},
+                    verify=False,
+                    timeout=60,
+                )
+                disp = att_res.headers.get("content-disposition", "")
+                is_att = ("attachment" in disp.lower()) or (
+                    att_res.status_code == 200
+                    and not att_res.text.strip().startswith("<!DOCTYPE html")
+                    and len(att_res.content) > 100
+                )
+                if att_res.status_code == 200 and is_att:
+                    fname = (att.get("filename") or "").strip()
+                    if "filename=" in disp:
+                        raw_fn = disp.split("filename=")[-1].strip('; "\'')
+                        try:
+                            decoded = urllib.parse.unquote(raw_fn).strip()
+                            if decoded and not decoded.startswith("--"):
+                                if not fname or fname in ["下載", "附件下載", "檔案下載"] or not os.path.splitext(fname)[1]:
+                                    fname = decoded
+                                elif decoded not in fname and len(decoded) > len(fname):
+                                    fname = decoded
+                        except Exception:
+                            pass
+                    safe_fname = re.sub(r'[\\/*?:"<>|]', "_", fname).strip()
+                    if not safe_fname:
+                        safe_fname = f"附件_{bid}_{idx + 1}{att.get('ext', '')}"
+                    ctype = (att_res.headers.get("content-type") or "").split(";")[0].strip() or "application/octet-stream"
+                    results.append((safe_fname, att_res.content, ctype))
+            except Exception as e:
+                print(f"Error fetching attachment bytes {att.get('filename')}: {e}")
+
+        return results
