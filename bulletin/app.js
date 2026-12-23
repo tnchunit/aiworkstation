@@ -2683,6 +2683,9 @@ async function handleSupplementalFile(file, bulletinId) {
 }
 
 function renderResult(data) {
+    if (data && data.bulletin_id) {
+        window.__lastDownloadedBulletin = data;
+    }
     if (autoDownloadBadge) autoDownloadBadge.classList.add("hidden");
     btnFetchAndDownload.disabled = false;
     resultBulletinBadge.textContent = data.bulletin_id;
@@ -3581,6 +3584,13 @@ function initSchoolRepostFeature() {
     const authBox = document.getElementById("schoolAuthBox");
     const authDot = document.getElementById("schoolAuthDot");
     const authText = document.getElementById("schoolAuthText");
+    const authDetailText = document.getElementById("schoolAuthDetailText");
+    const directAuthDetails = document.getElementById("schoolDirectAuthDetails");
+    const bookmarkletLink = document.getElementById("schoolBookmarkletLink");
+    const btnCopyAndOpen = document.getElementById("btnCopyAndOpenSchoolForm");
+    const btnCopyTitle = document.getElementById("btnCopySchoolTitle");
+    const btnCopyContent = document.getElementById("btnCopySchoolContent");
+    const bookmarkletStatus = document.getElementById("schoolBookmarkletStatus");
     const btnToggleLogin = document.getElementById("btnToggleSchoolLoginPanel");
     const btnLogout = document.getElementById("btnSchoolLogout");
 
@@ -3622,40 +3632,134 @@ function initSchoolRepostFeature() {
     const publishSpinner = document.getElementById("schoolPublishSpinner");
     const publishBtnText = document.getElementById("schoolPublishBtnText");
 
+    const DEFAULT_CGES_TAGS = [
+        { value: "4", label: "活動競賽" },
+        { value: "5", label: "家長" },
+        { value: "6", label: "宣導" },
+        { value: "8", label: "重要" },
+        { value: "13", label: "公告" },
+        { value: "15", label: "研習" },
+    ];
+
+    // Configure 1-click CGES Bookmarklet (runs directly inside www.cges.tn.edu.tw with user's logged-in browser session!)
+    if (bookmarkletLink) {
+        const bmCode = `javascript:(async()=>{try{const raw=await navigator.clipboard.readText();const P="__CGES_REPOST_V1__:";if(!raw||!raw.startsWith(P)){alert("剪貼簿內沒有公告轉貼資料，請先在「教育公告下載助手」點「複製轉貼內容並開啟校網新增頁」！");return;}const d=JSON.parse(raw.slice(P.length));const t=document.querySelector("#content_title,input[name='title']");if(t){t.value=d.title||"";t.dispatchEvent(new Event("input",{bubbles:true}));t.dispatchEvent(new Event("change",{bubbles:true}));}const html=d.content_html||"";const ta=document.querySelector("#editor_content,textarea[name='content']");if(ta){ta.value=html;}if(window.CKEDITOR&&CKEDITOR.instances){const inst=CKEDITOR.instances.editor_content||Object.values(CKEDITOR.instances)[0];if(inst)inst.setData(html);}const en=document.querySelector("#content_enable");if(en&&typeof d.enable==="boolean"){en.checked=d.enable;en.dispatchEvent(new Event("change",{bubbles:true}));}if(Array.isArray(d.tags)&&d.tags.length){document.querySelectorAll("input[name='tags[]']").forEach(cb=>{cb.checked=d.tags.includes(cb.value);});}const nt=document.querySelector("input[name='new_tags']");if(nt&&d.new_tags){nt.value=d.new_tags;}const tt=document.querySelector("#floatingTopTime,input[name='top_time']");if(tt&&d.top_time){tt.value=d.top_time;}const dt=document.querySelector("#floatingDisableTime,input[name='disable_time']");if(dt&&d.disable_time){dt.value=d.disable_time;}const cf=document.querySelector("#content_files");if(cf){cf.style.outline="3px solid #10b981";cf.scrollIntoView({behavior:"smooth",block:"center"});}const msg=document.createElement("div");msg.textContent="✅ 已自動填入公告標題與內文！"+(d.att_count?" 請把附件拖入「相關附檔」後按儲存":" 確認無誤後即可按「儲存」");msg.style.cssText="position:fixed;top:16px;right:16px;z-index:999999;background:#059669;color:#fff;padding:12px 18px;border-radius:12px;font-weight:700;font-size:14px;box-shadow:0 8px 24px rgba(0,0,0,.25)";document.body.appendChild(msg);setTimeout(()=>msg.remove(),6000);}catch(e){alert("自動填入失敗（請確認瀏覽器允許讀取剪貼簿）："+e);}})();`;
+        bookmarkletLink.setAttribute("href", bmCode);
+        bookmarkletLink.addEventListener("click", (e) => {
+            e.preventDefault();
+            alert("請用滑鼠「按住並拖曳」這顆黃色按鈕到瀏覽器最上方的書籤列（只需拖一次）！\n\n之後按「複製轉貼內容並開啟校網新增頁」，在校網頁面點書籤列上的「⚡ 填入西港成功國小校網」就會瞬間填好標題與內文！");
+        });
+    }
+
+    function showBookmarkletNotice(msg) {
+        if (!bookmarkletStatus) return;
+        bookmarkletStatus.textContent = msg;
+        bookmarkletStatus.classList.remove("hidden");
+    }
+
+    if (btnCopyAndOpen) {
+        btnCopyAndOpen.addEventListener("click", async () => {
+            const title = (titleInput && titleInput.value.trim()) || "";
+            if (!title) {
+                alert("請先確認或輸入公告標題！");
+                if (titleInput) titleInput.focus();
+                return;
+            }
+            const { department_id, page_id, zone_id } = getSelectedBoardParts();
+            const enableRadio = modal.querySelector('input[name="schoolEnableMode"]:checked');
+            const enable = !enableRadio || enableRadio.value === "1";
+            const selectedTags = Array.from(modal.querySelectorAll(".school-tag-chk:checked")).map(el => el.value);
+            const selectedAttCount = modal.querySelectorAll(".school-att-chk:checked").length + schoolExtraFiles.length;
+            const contentHtml = convertPlainTextToSchoolHtml(
+                contentInput ? contentInput.value : "",
+                schoolCurrentBid,
+                Boolean(appendSourceChk && appendSourceChk.checked)
+            );
+
+            const payloadStr = "__CGES_REPOST_V1__:" + JSON.stringify({
+                title,
+                content_html: contentHtml,
+                enable,
+                tags: selectedTags,
+                new_tags: (newTagsInput && newTagsInput.value.trim()) || "",
+                top_time: (topTimeInput && topTimeInput.value.trim()) || "",
+                disable_time: (disableTimeInput && disableTimeInput.value.trim()) || "",
+                att_count: selectedAttCount
+            });
+
+            try {
+                await navigator.clipboard.writeText(payloadStr);
+            } catch {
+                // Fallback textarea copy
+                const tmp = document.createElement("textarea");
+                tmp.value = payloadStr;
+                document.body.appendChild(tmp);
+                tmp.select();
+                document.execCommand("copy");
+                tmp.remove();
+            }
+
+            const createUrl = `https://www.cges.tn.edu.tw/modules/school/index.php?op=school_content_create&department_id=${department_id}&zone_id=${zone_id}&page_id=${page_id}&category_id=&type=news`;
+            window.open(createUrl, "_blank");
+            showBookmarkletNotice("✅ 已複製轉貼資料並開啟校網「新增公告」頁！請到新分頁點一下書籤列的「⚡ 填入西港成功國小校網」即可自動填表。");
+        });
+    }
+
+    if (btnCopyTitle) {
+        btnCopyTitle.addEventListener("click", async () => {
+            const t = (titleInput && titleInput.value.trim()) || "";
+            if (!t) return;
+            try { await navigator.clipboard.writeText(t); showBookmarkletNotice("✅ 已複製公告標題到剪貼簿！"); } catch {}
+        });
+    }
+
+    if (btnCopyContent) {
+        btnCopyContent.addEventListener("click", async () => {
+            let txt = (contentInput && contentInput.value.trim()) || "";
+            if (appendSourceChk && appendSourceChk.checked && schoolCurrentBid) {
+                txt += `\n\n📌 相關資訊請參閱：臺南市教育局公告（編號 ${schoolCurrentBid}） https://bulletin.tn.edu.tw/ViewDetail.aspx?bid=${schoolCurrentBid}`;
+            }
+            if (!txt) return;
+            try { await navigator.clipboard.writeText(txt); showBookmarkletNotice("✅ 已複製公告內文到剪貼簿！"); } catch {}
+        });
+    }
+
     function updateSchoolAuthUI(isAuth, userName, errorHint = "") {
         schoolAuthenticated = Boolean(isAuth);
         schoolLoggedInUser = userName || "";
         if (schoolAuthenticated) {
-            authBox.className = "p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border-emerald-300";
+            if (authBox) authBox.className = "p-2.5 rounded-lg border flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border-emerald-300";
             authDot.className = "w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse";
-            authText.textContent = `已連線校網：${schoolLoggedInUser || "已登入教職員"}（www.cges.tn.edu.tw）`;
+            authText.textContent = `已連線校網：${schoolLoggedInUser || "已登入教職員"}（可直接後端發佈）`;
             authText.className = "font-bold text-emerald-800";
+            if (authDetailText) authDetailText.textContent = "已驗證校網工作階段，可直接按下方「📢 確認轉貼至校網」自動上傳附件並發佈。";
             if (btnLogout) btnLogout.classList.remove("hidden");
             if (loginPanel) loginPanel.classList.add("hidden");
         } else {
-            authBox.className = "p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 bg-amber-50 border-amber-300";
+            if (authBox) authBox.className = "p-2.5 rounded-lg border flex flex-wrap items-center justify-between gap-2 bg-white border-slate-200";
             authDot.className = "w-2.5 h-2.5 rounded-full bg-amber-500";
-            authText.textContent = errorHint || (isCloudBackend
-                ? "尚未登入西港成功國小校網（請於下方貼上 PHPSESSID Cookie）"
-                : "尚未登入西港成功國小校網（請於下方貼上 Cookie 或用 OpenID 登入）");
-            authText.className = "font-bold text-amber-800";
+            authText.textContent = isCloudBackend
+                ? "進階：本機模式後端直發設定（雲端請優先用上方 ⚡ 一鍵填入）"
+                : "本機模式後端直發：尚未登入校網（點此展開登入）";
+            authText.className = "font-bold text-slate-700";
+            if (authDetailText) {
+                authDetailText.textContent = errorHint || (isCloudBackend
+                    ? "Vercel 雲端機房位於海外，會遭 OpenID 擋 403 且 XOOPS 綁定 IP，建議直接用上方「🚀 複製轉貼內容並開啟校網新增頁」。"
+                    : "本機臺灣 IP 可直接登入並自動上傳附件，請輸入 OpenID 帳密。");
+            }
             if (btnLogout) btnLogout.classList.add("hidden");
             if (loginPanel) loginPanel.classList.remove("hidden");
-            const openIdDetails = document.getElementById("schoolOpenIdDetails");
-            if (openIdDetails) {
-                openIdDetails.open = !isCloudBackend;
+            if (directAuthDetails) {
+                directAuthDetails.open = !isCloudBackend;
             }
         }
     }
 
     function renderSchoolTags(tags) {
         if (!tagsContainer) return;
-        if (!Array.isArray(tags) || tags.length === 0) {
-            tagsContainer.innerHTML = `<span class="text-[11px] text-slate-400">登入校網後自動載入可用標籤</span>`;
-            return;
-        }
+        const list = (Array.isArray(tags) && tags.length > 0) ? tags : DEFAULT_CGES_TAGS;
         tagsContainer.innerHTML = "";
-        tags.forEach(t => {
+        list.forEach(t => {
             const label = document.createElement("label");
             label.className = "inline-flex items-center space-x-1.5 px-2.5 py-1 bg-white border border-slate-300 hover:border-emerald-400 rounded-full text-[11px] font-medium text-slate-700 cursor-pointer select-none transition-colors";
             label.innerHTML = `<input type="checkbox" class="school-tag-chk rounded text-emerald-600 focus:ring-emerald-500" value="${escapeSchoolHtml(t.value)}"><span>${escapeSchoolHtml(t.label)}</span>`;
@@ -3807,6 +3911,7 @@ function initSchoolRepostFeature() {
         renderExtraFiles();
 
         if (publishResult) publishResult.classList.add("hidden");
+        if (bookmarkletStatus) bookmarkletStatus.classList.add("hidden");
         if (loginMsg) loginMsg.textContent = "";
         if (loginUser) loginUser.value = (currentConfig && currentConfig.username) || "chuntn";
         if (loginPwd) loginPwd.value = "";
@@ -3815,12 +3920,19 @@ function initSchoolRepostFeature() {
         if (topTimeInput) topTimeInput.value = "";
         if (disableTimeInput) disableTimeInput.value = "";
 
-        // Pre-fill immediate fallback title from Step 2 before live fetch completes
+        // Pre-fill immediate fallback title & text from Step 2 / last downloaded bulletin / OCR
         const displayedTitle = ocrTitleDisplay ? ocrTitleDisplay.textContent.trim() : "";
-        titleInput.value = (displayedTitle && !displayedTitle.startsWith("（") && !displayedTitle.startsWith("(") && displayedTitle !== "--")
-            ? displayedTitle
-            : ((lastOcrResult && lastOcrResult.title) || "");
-        contentInput.value = "";
+        const cachedDlTitle = (window.__lastDownloadedBulletin && String(window.__lastDownloadedBulletin.bulletin_id) === String(bid))
+            ? (window.__lastDownloadedBulletin.title || "")
+            : "";
+        titleInput.value = cachedDlTitle
+            || ((displayedTitle && !displayedTitle.startsWith("（") && !displayedTitle.startsWith("(") && displayedTitle !== "--")
+                ? displayedTitle
+                : ((lastOcrResult && lastOcrResult.title) || ""));
+        contentInput.value = (lastOcrResult && lastOcrResult.raw_text && !lastOcrResult.from_url)
+            ? ""
+            : "";
+        renderSchoolTags([]);
         renderOfficialAttachments([]);
 
         if (snapshotAttRow) {
@@ -4010,8 +4122,15 @@ function initSchoolRepostFeature() {
     if (btnPublish) {
         btnPublish.addEventListener("click", async () => {
             if (!schoolAuthenticated || !getSavedSchoolCookie()) {
+                if (isCloudBackend && btnCopyAndOpen) {
+                    if (confirm("Vercel 雲端版因受限於校網 IP 綁定與 OpenID 防火牆，無法由雲端伺服器直接發文。\n\n是否改用「🚀 複製轉貼內容並開啟校網新增頁」（搭配書籤小工具一鍵填入）？")) {
+                        btnCopyAndOpen.click();
+                    }
+                    return;
+                }
+                if (directAuthDetails) directAuthDetails.open = true;
                 if (loginPanel) loginPanel.classList.remove("hidden");
-                alert("請先於上方登入西港成功國小校網（OpenID 或 PHPSESSID Cookie）！");
+                alert("請先展開上方「本機模式後端直發」並登入西港成功國小校網！");
                 if (loginPwd) loginPwd.focus();
                 return;
             }
