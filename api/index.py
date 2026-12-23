@@ -320,7 +320,7 @@ class handler(BaseHTTPRequestHandler):
             page_id = str(req_data.get("page_id") or "13").strip()
             zone_id = str(req_data.get("zone_id") or "0").strip()
             bid = str(req_data.get("bulletin_id") or "").strip()
-            b_cookie = (req_data.get("bulletin_cookie") or initial_cookie or "").strip()
+            b_cookie = (req_data.get("bulletin_cookie") or initial_cookie or bulletin_client.get_cookies_string() or "").strip()
 
             result = {"boards": DEFAULT_SCHOOL_BOARDS}
 
@@ -379,7 +379,7 @@ class handler(BaseHTTPRequestHandler):
             # 1. Fetch selected official bulletin attachments directly from bulletin.tn.edu.tw
             bid = str(req_data.get("bulletin_id") or "").strip()
             selected_targets = req_data.get("selected_attachment_targets")
-            b_cookie = (req_data.get("bulletin_cookie") or initial_cookie or "").strip()
+            b_cookie = (req_data.get("bulletin_cookie") or initial_cookie or bulletin_client.get_cookies_string() or "").strip()
             if bid and isinstance(selected_targets, list) and len(selected_targets) > 0:
                 bc = BulletinClient()
                 if b_cookie:
