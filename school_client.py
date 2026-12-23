@@ -57,6 +57,9 @@ class SchoolClient:
         if not cookie_str:
             return
         cookie_str = cookie_str.strip()
+        # Strip optional leading "Cookie:" header label if copied from DevTools Network tab
+        if cookie_str.lower().startswith("cookie:"):
+            cookie_str = cookie_str.split(":", 1)[1].strip()
         self.session.cookies.clear()
         # Allow pasting either "PHPSESSID=xxxx; ..." or raw PHPSESSID token directly
         if "=" not in cookie_str and re.fullmatch(r"[A-Za-z0-9,-]{16,128}", cookie_str):
