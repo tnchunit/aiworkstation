@@ -3635,10 +3635,16 @@ function initSchoolRepostFeature() {
         } else {
             authBox.className = "p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 bg-amber-50 border-amber-300";
             authDot.className = "w-2.5 h-2.5 rounded-full bg-amber-500";
-            authText.textContent = errorHint || "尚未登入西港成功國小校網（請於下方使用 OpenID 登入）";
+            authText.textContent = errorHint || (isCloudBackend
+                ? "尚未登入西港成功國小校網（請於下方貼上 PHPSESSID Cookie）"
+                : "尚未登入西港成功國小校網（請於下方貼上 Cookie 或用 OpenID 登入）");
             authText.className = "font-bold text-amber-800";
             if (btnLogout) btnLogout.classList.add("hidden");
             if (loginPanel) loginPanel.classList.remove("hidden");
+            const openIdDetails = document.getElementById("schoolOpenIdDetails");
+            if (openIdDetails) {
+                openIdDetails.open = !isCloudBackend;
+            }
         }
     }
 
@@ -3936,9 +3942,24 @@ function initSchoolRepostFeature() {
                     loginMsg.className = "text-xs font-semibold text-rose-600";
                     loginMsg.textContent = "請先貼上 PHPSESSID Cookie！";
                 }
+                if (cookieInput) cookieInput.focus();
                 return;
             }
             doSchoolLogin({ cookie: c }, btnApplyCookie);
+        });
+    }
+
+    if (cookieInput) {
+        cookieInput.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" && btnApplyCookie) btnApplyCookie.click();
+        });
+        cookieInput.addEventListener("paste", () => {
+            setTimeout(() => {
+                const v = cookieInput.value.trim();
+                if (v && v.length >= 16 && btnApplyCookie) {
+                    btnApplyCookie.click();
+                }
+            }, 60);
         });
     }
 
