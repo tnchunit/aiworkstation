@@ -84,9 +84,6 @@
   function getBulletinUrlForCurrentMode() {
     const effective = getEffectiveBulletinMode();
     if (effective === 'local') {
-      if (state.hubServerMode) {
-        return './bulletin/index.html';
-      }
       return LOCAL_BULLETIN_URL;
     }
     if (state.cloudBulletinUrl) {
@@ -131,13 +128,13 @@
       },
       {
         id: 'pdf-tool',
-        name: 'PDF 合併分割轉Word',
-        shortDesc: '本機瀏覽器端 PDF 合併、分割與 OCR 轉 Word 工具',
-        url: './pdf-tool/index.html',
-        externalUrl: './pdf-tool/index.html',
+        name: 'PDF 全能工具箱',
+        shortDesc: 'PDF 合併・分割・編輯・OCR 轉 Word 工具（GitHub Pages 線上同步）',
+        url: 'https://tnchunit.github.io/pdftool/',
+        externalUrl: 'https://tnchunit.github.io/pdftool/',
         icon: 'pdf',
         builtin: true,
-        tag: state.envMode === 'local-hub' ? '本機離線' : '瀏覽器運算',
+        tag: '線上工具',
       },
     ];
   }
