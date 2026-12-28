@@ -66,6 +66,20 @@ def is_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bo
         return False
 
 
+def is_bulletin_healthy(timeout: float = 2.0) -> bool:
+    """Check 8088 using a clean HTTP GET (with Connection: close) instead of raw TCP connect/drop."""
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{BULLETIN_PORT}/api/config",
+            headers={"Connection": "close"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 def is_hub_already_running(port: int) -> bool:
     if not is_port_open(port):
         return False
@@ -80,7 +94,7 @@ def is_hub_already_running(port: int) -> bool:
 
 
 def start_bulletin_server(wait_seconds: float = 6.0) -> tuple[bool, str]:
-    if is_port_open(BULLETIN_PORT):
+    if is_bulletin_healthy(timeout=1.5):
         return True, "臺南市教育公告助手伺服器已在執行中"
 
     if not os.path.isfile(BULLETIN_SERVER):
@@ -104,9 +118,9 @@ def start_bulletin_server(wait_seconds: float = 6.0) -> tuple[bool, str]:
 
     deadline = time.time() + wait_seconds
     while time.time() < deadline:
-        if is_port_open(BULLETIN_PORT, timeout=0.35):
+        if is_bulletin_healthy(timeout=1.0):
             return True, "臺南市教育公告助手伺服器已啟動"
-        time.sleep(0.25)
+        time.sleep(0.3)
 
     return False, "已送出啟動指令，但 8088 連接埠尚未回應，請稍後重試"
 
@@ -200,12 +214,13 @@ class HubRequestHandler(BaseHTTPRequestHandler):
 
     def _proxy_to_bulletin(self, method: str, body: bytes | None = None):
         target_url = f"http://127.0.0.1:{BULLETIN_PORT}{self.path}"
-        headers = {}
+        headers = {"Connection": "close"}
         if body is not None:
             headers["Content-Type"] = self.headers.get("Content-Type", "application/json; charset=utf-8")
         req = urllib.request.Request(target_url, data=body, headers=headers, method=method)
+        req_timeout = 8 if self.path.startswith(("/api/config", "/api/history")) else 90
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                 resp_body = resp.read()
                 self.send_response(resp.status)
                 for h_name in ("Content-Type", "Content-Disposition", "Cache-Control"):
@@ -239,7 +254,7 @@ class HubRequestHandler(BaseHTTPRequestHandler):
                     "hub": True,
                     "port": PORT,
                     "bulletin_url": BULLETIN_URL,
-                    "bulletin_online": is_port_open(BULLETIN_PORT),
+                    "bulletin_online": is_bulletin_healthy(timeout=1.5),
                     "bulletin_server_exists": os.path.isfile(BULLETIN_SERVER),
                     "pdf_tool_available": os.path.isfile(
                         os.path.join(PDF_TOOL_DIR, "index.html")
@@ -309,7 +324,7 @@ class HubRequestHandler(BaseHTTPRequestHandler):
                 {
                     "success": ok,
                     "message": msg,
-                    "bulletin_online": is_port_open(BULLETIN_PORT),
+                    "bulletin_online": is_bulletin_healthy(timeout=1.5),
                     "bulletin_url": BULLETIN_URL,
                 },
                 status=200 if ok else 500,
@@ -495,6 +510,40 @@ class HubRequestHandler(BaseHTTPRequestHandler):
             self._send_json(pub_res)
             return
 
+        if path == "/api/school/attachments":
+            bid = str(req_data.get("bulletin_id") or "").strip()
+            selected_targets = req_data.get("selected_attachment_targets")
+            b_cookie = self._get_local_bulletin_cookie(req_data.get("bulletin_cookie") or "")
+            if not bid:
+                self._send_json({"success": False, "error": "請提供公告編號"}, status=400)
+                return
+
+            bc = BulletinClient()
+            if b_cookie:
+                bc.set_cookie_string(b_cookie)
+
+            fetched = bc.fetch_attachment_bytes(bid, selected_targets=selected_targets)
+            max_single_bytes = 15 * 1024 * 1024
+            files_out = []
+            skipped = []
+            for fname, fbytes, fmime in fetched:
+                if len(fbytes) > max_single_bytes:
+                    skipped.append({
+                        "filename": fname,
+                        "size": len(fbytes),
+                        "reason": "單檔超過 15MB 剪貼簿上限，請改由下載資料夾手動拖入"
+                    })
+                    continue
+                files_out.append({
+                    "filename": fname,
+                    "mime": fmime or "application/octet-stream",
+                    "size": len(fbytes),
+                    "base64": base64.b64encode(fbytes).decode("ascii"),
+                })
+
+            self._send_json({"success": True, "files": files_out, "skipped": skipped})
+            return
+
         self._send_json({"success": False, "error": "未知的校網 API 路徑"}, status=404)
 
 
@@ -504,11 +553,11 @@ def main():
         return
 
     # Auto-start the bulletin helper server (port 8088) if not already running
-    if not is_port_open(BULLETIN_PORT) and os.path.isfile(BULLETIN_SERVER):
+    if not is_bulletin_healthy(timeout=1.5) and os.path.isfile(BULLETIN_SERVER):
         print("偵測到臺南市教育公告助手 (8088) 尚未啟動，正在背景自動啟動...")
         ok, msg = start_bulletin_server(wait_seconds=4.0)
         print(f"  -> {msg}")
-    elif is_port_open(BULLETIN_PORT):
+    elif is_bulletin_healthy(timeout=1.5):
         print("偵測到臺南市教育公告助手 (8088) 已在執行中。")
 
     server = ThreadingHTTPServer(("127.0.0.1", PORT), HubRequestHandler)
