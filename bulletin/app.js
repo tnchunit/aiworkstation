@@ -3644,43 +3644,119 @@ function inferAccessibleLinkLabel(href, rawText, nearbyContext, articleTitle) {
     return label;
 }
 
+function inferImplicitSectionHeading(bodyText) {
+    const t = String(bodyText || "").trim();
+    if (!t) return "";
+    if (/跑馬燈|布告欄|網站.*宣導|方式宣導|宣導方式/.test(t)) return "宣導方式";
+    if (/參考資源|宣導資源|教材.*連結|影片.*連結|網址如下/.test(t)) return "參考資源";
+    if (/報名時間|報名方式|報名連結|上網報名|逕至.*報名/.test(t)) return "報名方式";
+    if (/活動時間|辦理時間|研習時間|活動日期/.test(t)) return "活動時間";
+    if (/聯絡人|聯絡電話|洽詢|如有疑問/.test(t)) return "聯絡資訊";
+    if (/注意事項|配合事項|備註/.test(t)) return "注意事項";
+    return "";
+}
+
+function normalizeParensZh(str) {
+    return String(str || "").replace(/\(/g, "（").replace(/\)/g, "）").trim();
+}
+
+function buildCleanLinkTag(href, label) {
+    const cleanHref = escapeSchoolHtml(String(href || "").trim());
+    const cleanLabel = String(label || "").replace(/（\s*另開新視窗\s*）|\(\s*另開新視窗\s*\)/g, "").trim() || "相關網頁";
+    const a11yTip = `${cleanLabel}（另開新視窗）`;
+    return `<a href="${cleanHref}" target="_blank" rel="noopener noreferrer" title="${escapeSchoolHtml(a11yTip)}" aria-label="${escapeSchoolHtml(a11yTip)}" style="color:#1d4ed8; text-decoration:underline;">${escapeSchoolHtml(cleanLabel)}</a>`;
+}
+
+function parseLinkLabelItemLine(textWithoutMarker, href, articleTitle) {
+    // Handles lines like:
+    // "交通部交通安全入口網"
+    // "大型看板文宣品(請各校於LED、電視等看板播放)"
+    // "線上報名網址："
+    let cleaned = String(textWithoutMarker || "").replace(/[:：\s\-—]+$/g, "").trim();
+    let trailingNote = "";
+
+    const parenMatch = cleaned.match(/^(.+?)\s*([（(][^）)]{2,60}[）)])\s*$/);
+    if (parenMatch && parenMatch[1].trim().length >= 2) {
+        cleaned = parenMatch[1].trim();
+        trailingNote = normalizeParensZh(parenMatch[2]);
+    }
+
+    const extMatch = String(href || "").match(/\.(pdf|odt|ods|docx?|xlsx?|pptx?|zip|rar)(?:[?#]|$)/i);
+    const extTag = extMatch ? `(${extMatch[1].toUpperCase().replace(/X$/, "")})` : "";
+
+    let linkLabel = cleaned;
+    if (!linkLabel || A11Y_VAGUE_LINK_RE.test(linkLabel) || /^https?:\/\//i.test(linkLabel)) {
+        linkLabel = inferAccessibleLinkLabel(href, linkLabel, cleaned, articleTitle);
+    } else if (extTag && !linkLabel.toUpperCase().includes(extTag)) {
+        linkLabel = `${linkLabel}${extTag}`;
+    }
+
+    return buildCleanLinkTag(href, linkLabel) + (trailingNote ? trailingNote : "");
+}
+
 function buildSemanticHtmlFromPlainText(rawText, articleTitle) {
     const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
     const blocks = [];
-    let listType = null; // "ol-cn" | "ol-num" | "ul"
+    let listType = null; // "ul" | "ol-num"
     let listItems = [];
+    let cnItemIndex = 0;
 
     const flushList = () => {
         if (!listType || listItems.length === 0) return;
         if (listType === "ul") {
-            blocks.push(`<ul style="margin:0.5em 0 0.75em 1.5em; padding-left:0.5em; list-style-type:disc;">\n${listItems.map(i => `  <li>${i}</li>`).join("\n")}\n</ul>`);
-        } else if (listType === "ol-num") {
-            blocks.push(`<ol style="margin:0.5em 0 0.75em 1.5em; padding-left:0.5em;">\n${listItems.map(i => `  <li>${i}</li>`).join("\n")}\n</ol>`);
+            blocks.push(`<ul style="margin:0.4em 0 0.85em 1.5em; padding-left:0.5em; list-style-type:disc;">\n${listItems.map(i => `  <li style="margin-bottom:0.3em;">${i}</li>`).join("\n")}\n</ul>`);
         } else {
-            blocks.push(`<ol style="margin:0.5em 0 0.75em 0; padding-left:0; list-style-type:none;">\n${listItems.map(i => `  <li style="margin-bottom:0.4em;">${i}</li>`).join("\n")}\n</ol>`);
+            blocks.push(`<ol style="margin:0.4em 0 0.85em 1.5em; padding-left:0.5em;">\n${listItems.map(i => `  <li style="margin-bottom:0.3em;">${i}</li>`).join("\n")}\n</ol>`);
         }
         listType = null;
         listItems = [];
     };
 
     const linkifyPlainLine = (line) => {
-        const parts = [];
+        const str = String(line || "");
         const urlRe = /(https?:\/\/[^\s<>"'，。；、）)】]+)/gi;
+        const matches = [...str.matchAll(urlRe)];
+        if (matches.length === 0) return escapeSchoolHtml(str);
+
+        // If the entire line is "<Label> [(Note)] <single URL>", merge <Label> directly into the hyperlink!
+        if (matches.length === 1) {
+            const m = matches[0];
+            const before = str.slice(0, m.index).trim();
+            const after = str.slice(m.index + m[0].length).replace(/^[。.\s]+$/, "").trim();
+            if (before && before.length <= 55 && !/[。；！？]/.test(before) && !after) {
+                return parseLinkLabelItemLine(before, m[1], articleTitle);
+            }
+        }
+
+        // Inline URLs inside a longer paragraph: if immediately preceded by 「網站名稱」[(備註)], turn that name into the link!
+        const parts = [];
         let lastIdx = 0;
-        let m;
-        while ((m = urlRe.exec(line)) !== null) {
-            const before = line.slice(lastIdx, m.index);
-            if (before) parts.push(escapeSchoolHtml(before));
+        for (const m of matches) {
             const rawUrl = m[1];
-            const label = inferAccessibleLinkLabel(rawUrl, rawUrl, line.slice(Math.max(0, m.index - 40), m.index), articleTitle);
-            parts.push(`<a href="${escapeSchoolHtml(rawUrl)}" target="_blank" rel="noopener noreferrer">${escapeSchoolHtml(label)}</a>`);
+            let before = str.slice(lastIdx, m.index);
+            const quotedBefore = before.match(/^(.*?)([「『【《])([^」』】》]{2,30})([」』】》])(\s*[（(][^）)]{1,24}[）)])?\s*[:：]?\s*$/);
+            if (quotedBefore) {
+                if (quotedBefore[1]) parts.push(escapeSchoolHtml(quotedBefore[1]));
+                const siteName = quotedBefore[3].trim();
+                const notePart = quotedBefore[5] ? normalizeParensZh(quotedBefore[5]) : "";
+                parts.push(buildCleanLinkTag(rawUrl, siteName) + notePart);
+            } else {
+                if (before) parts.push(escapeSchoolHtml(before));
+                const label = inferAccessibleLinkLabel(rawUrl, rawUrl, str.slice(Math.max(0, m.index - 40), m.index), articleTitle);
+                parts.push(buildCleanLinkTag(rawUrl, label));
+            }
             lastIdx = m.index + rawUrl.length;
         }
-        if (lastIdx < line.length) {
-            parts.push(escapeSchoolHtml(line.slice(lastIdx)));
+        if (lastIdx < str.length) {
+            parts.push(escapeSchoolHtml(str.slice(lastIdx)));
         }
         return parts.join("");
     };
+
+    const h2Html = (headingText) =>
+        `<h2 style="font-size:1.35em; font-weight:600; margin:1.1em 0 0.45em 0; color:#0f172a;">${escapeSchoolHtml(headingText)}</h2>`;
+    const pHtml = (innerHtml) =>
+        `<p style="margin:0 0 0.7em 0;">${innerHtml}</p>`;
 
     for (const rawLine of lines) {
         const trimmed = rawLine.trim();
@@ -3689,12 +3765,57 @@ function buildSemanticHtmlFromPlainText(rawText, articleTitle) {
             continue;
         }
 
+        // 1. Bracketed short section titles: 【活動資訊】
         if (/^【[^】]{2,24}】$/.test(trimmed)) {
             flushList();
-            blocks.push(`<h2 style="font-size:1.15em; font-weight:700; margin:1em 0 0.4em 0; color:#0f172a;">${escapeSchoolHtml(trimmed.slice(1, -1))}</h2>`);
+            blocks.push(h2Html(trimmed.slice(1, -1).trim()));
             continue;
         }
 
+        // 2. Traditional Chinese official top-level items: 一、 / 二、 / 三、 ...
+        const mCn = trimmed.match(/^[一二三四五六七八九十]+、\s*(.+)$/);
+        if (mCn) {
+            flushList();
+            cnItemIndex++;
+            const rest = mCn[1].trim();
+
+            // 2a. Heading intro ending with "如下：" / "如下:" (e.g. "相關參考資源如下：" -> <h2>參考資源</h2>)
+            const mIntro = rest.match(/^(?:相關|本案|活動|宣導|以下)?([^：:。，]{2,14}?)(?:如下|詳如下|列述如下|說明如下)[:：]?\s*$/);
+            if (mIntro) {
+                blocks.push(h2Html(mIntro[1].trim()));
+                continue;
+            }
+
+            // 2b. Explicit "小標題：內容" (e.g. "活動時間：115年..." -> <h2>活動時間</h2> + <p>115年...</p>)
+            const mLabelBody = rest.match(/^([^：:。，、；\s]{2,12})[:：]\s*(.+)$/);
+            if (mLabelBody && !/^https?$/i.test(mLabelBody[1])) {
+                blocks.push(h2Html(mLabelBody[1].trim()));
+                blocks.push(pHtml(linkifyPlainLine(mLabelBody[2].trim())));
+                continue;
+            }
+
+            // 2c. Short standalone heading (<= 14 chars, no period/comma, e.g. "徵選作品")
+            if (rest.length <= 14 && !/[。，；！？]/.test(rest) && !/https?:\/\//i.test(rest)) {
+                blocks.push(h2Html(rest));
+                continue;
+            }
+
+            // 2d. First item (一、) -> clean lead paragraph without "一、"
+            if (cnItemIndex === 1) {
+                blocks.push(pHtml(linkifyPlainLine(rest)));
+                continue;
+            }
+
+            // 2e. Subsequent items without explicit colon -> infer semantic <h2> when topic is clear!
+            const inferredH2 = inferImplicitSectionHeading(rest);
+            if (inferredH2) {
+                blocks.push(h2Html(inferredH2));
+            }
+            blocks.push(pHtml(linkifyPlainLine(rest)));
+            continue;
+        }
+
+        // 3. Unordered bullets OR sub-numbered items (1.xxx / 1. xxx / (1) xxx / (一) xxx / • xxx)
         const mUl = trimmed.match(/^(?:[•●▪■◆・]|[-*]\s+)\s*(.+)$/);
         if (mUl) {
             if (listType && listType !== "ul") flushList();
@@ -3703,26 +3824,54 @@ function buildSemanticHtmlFromPlainText(rawText, articleTitle) {
             continue;
         }
 
-        const mNum = trimmed.match(/^(\d{1,2})[\.\)]\s+(.+)$/);
-        if (mNum) {
-            if (listType && listType !== "ol-num") flushList();
-            listType = "ol-num";
-            listItems.push(linkifyPlainLine(mNum[2].trim()));
-            continue;
-        }
-
-        if (/^(?:[一二三四五六七八九十]+、|[(（][一二三四五六七八九十0-9]+[)）])/.test(trimmed)) {
-            if (listType && listType !== "ol-cn") flushList();
-            listType = "ol-cn";
-            listItems.push(linkifyPlainLine(trimmed));
+        const mSubNum = trimmed.match(/^(?:\d{1,2}[\.\、\)]|[(（](?:\d{1,2}|[一二三四五六七八九十]+)[)）])\s*(.+)$/);
+        if (mSubNum) {
+            const itemText = mSubNum[1].trim();
+            const hasUrl = /https?:\/\//i.test(itemText);
+            // Resource/link lists look cleanest as bulleted <ul> (matching official accessible school pages!)
+            const targetType = hasUrl ? "ul" : (listType === "ul" ? "ul" : "ol-num");
+            if (listType && listType !== targetType) flushList();
+            listType = targetType;
+            listItems.push(linkifyPlainLine(itemText));
             continue;
         }
 
         flushList();
-        blocks.push(`<p style="margin:0 0 0.65em 0;">${linkifyPlainLine(trimmed)}</p>`);
+        blocks.push(pHtml(linkifyPlainLine(trimmed)));
     }
     flushList();
     return blocks.join("\n");
+}
+
+function extractLinesPreservingLinksFromSimpleHtml(htmlStr) {
+    // Converts simple bulletin HTML (<p>, <br>, <div>, <a>, <span>) that has NO tables/images
+    // into clean plain-text lines preserving every <a href="URL"> so the smart heading/list/link merger runs uniformly!
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div id="__src__">${htmlStr}</div>`, "text/html");
+    const src = doc.getElementById("__src__");
+    src.querySelectorAll("script, style").forEach(el => el.remove());
+
+    // Replace <a href="...">text</a> with clean inline text + URL token if link text is bare URL or vague
+    src.querySelectorAll("a[href]").forEach(a => {
+        const href = (a.getAttribute("href") || "").trim();
+        const txt = (a.textContent || "").trim();
+        if (!/^https?:\/\//i.test(href)) return;
+        const isBare = !txt || /^https?:\/\//i.test(txt) || A11Y_VAGUE_LINK_RE.test(txt);
+        const replacement = isBare ? ` ${href} ` : `${txt} ${href} `;
+        a.replaceWith(doc.createTextNode(replacement));
+    });
+
+    src.querySelectorAll("br").forEach(br => br.replaceWith(doc.createTextNode("\n")));
+    src.querySelectorAll("p, div, li, tr, h1, h2, h3, h4, h5, h6").forEach(el => {
+        el.appendChild(doc.createTextNode("\n"));
+    });
+
+    return (src.textContent || "")
+        .replace(/\u00a0/g, " ")
+        .replace(/[ \t]+/g, " ")
+        .replace(/\n[ \t]+/g, "\n")
+        .replace(/\n{2,}/g, "\n")
+        .trim();
 }
 
 function optimizeXoopsAccessibleHtml(inputContent, options = {}) {
@@ -3734,20 +3883,33 @@ function optimizeXoopsAccessibleHtml(inputContent, options = {}) {
 
     const rawStr = String(inputContent || "").trim();
     const looksLikeHtml = /<(?:p|div|table|tr|td|th|h[1-6]|ul|ol|li|a|img|br|span|strong|b|font)\b/i.test(rawStr);
+    // Keep full DOM path if HTML has complex structures (tables, images, explicit headings, styled spans/fonts);
+    // otherwise normalize simple bulletin <p>/<a> HTML through our smart web-article structurer!
+    const hasComplexHtml = looksLikeHtml && /<(?:table|img|h[1-6]|font|b\b|i\b|strong|em)/i.test(rawStr);
 
-    let initialHtml = looksLikeHtml ? rawStr : buildSemanticHtmlFromPlainText(rawStr, title);
-    if (!looksLikeHtml && rawStr) {
-        if (/<(?:ol|ul)\b/i.test(initialHtml)) {
-            changes.push("已自動將條列項目結構化為語意化列表標籤（<ol> / <ul> 搭配 <li>）");
-        }
+    let initialHtml = "";
+    if (!looksLikeHtml) {
+        initialHtml = buildSemanticHtmlFromPlainText(rawStr, title);
+    } else if (!hasComplexHtml) {
+        const normalizedLines = extractLinesPreservingLinksFromSimpleHtml(rawStr);
+        initialHtml = buildSemanticHtmlFromPlainText(normalizedLines, title);
+        changes.push("已重整公文段落與網址結構，轉為清晰易讀的網頁標題階層與項目符號清單");
+    } else {
+        initialHtml = rawStr;
+    }
+
+    if (!hasComplexHtml && rawStr) {
         if (/<h2\b/i.test(initialHtml)) {
-            changes.push("已將段落小標題轉換為語意化 <h2> 階層標籤");
+            changes.push("已自動建立語意化 <h2> 段落標題階層（符合頁面 h1 → h2 循序規範）");
+        }
+        if (/<(?:ol|ul)\b/i.test(initialHtml)) {
+            changes.push("已將條列與資源連結整理為語意化 <ul> / <ol> 搭配 <li> 清單");
         }
     }
 
     if (appendSourceLink && bid) {
         const officialUrl = `https://bulletin.tn.edu.tw/ViewDetail.aspx?bid=${encodeURIComponent(bid)}`;
-        initialHtml += `\n<p style="margin-top:1em;">相關資訊請參閱：<a href="${officialUrl}" target="_blank" rel="noopener noreferrer">臺南市教育局公告（編號 ${escapeSchoolHtml(bid)}）</a></p>`;
+        initialHtml += `\n<p style="margin-top:1em;">相關資訊請參閱：${buildCleanLinkTag(officialUrl, `臺南市教育局公告（編號 ${bid}）`)}</p>`;
     }
 
     const parser = new DOMParser();
@@ -3921,7 +4083,7 @@ function optimizeXoopsAccessibleHtml(inputContent, options = {}) {
         changes.push(`已移除 ${layoutTableUnwrapped} 個純排版表格，改以語意化段落呈現`);
     }
 
-    // Rule 4: Links accessibility (meaningful text, no vague phrases, new-window notice + aria-label + high contrast)
+    // Rule 4: Links accessibility (clean meaningful link text, merge label text, screen-reader aria-label + title for new window)
     let linkEnhancedCount = 0;
     let linkTextFixedCount = 0;
     root.querySelectorAll("a[href]").forEach(a => {
@@ -3929,22 +4091,47 @@ function optimizeXoopsAccessibleHtml(inputContent, options = {}) {
         if (!href || href.startsWith("javascript:")) return;
 
         const origText = (a.textContent || "").trim();
-        const prevText = a.previousSibling ? (a.previousSibling.textContent || "") : "";
-        const betterLabel = inferAccessibleLinkLabel(href, origText, prevText, title);
-
+        const prevNode = a.previousSibling;
+        const prevText = (prevNode && prevNode.nodeType === 3) ? (prevNode.textContent || "") : "";
         const wasVagueOrUrl = !origText || /^https?:\/\//i.test(origText) || A11Y_VAGUE_LINK_RE.test(origText);
+
+        let betterLabel = origText.replace(/（\s*另開新視窗\s*）|\(\s*另開新視窗\s*\)/g, "").trim();
         if (wasVagueOrUrl) {
+            // If immediately preceded by a short descriptive label in the same block (e.g. "交通部交通安全入口網 "), merge it into the link!
+            const trimmedPrev = prevText.trim();
+            if (trimmedPrev && trimmedPrev.length <= 50 && !/[。；！？]/.test(trimmedPrev)) {
+                const strippedPrev = trimmedPrev.replace(/^(?:\d{1,2}[\.\、\)]|[(（]\d{1,2}[)）]|[•●・])\s*/, "").replace(/[:：\s\-—]+$/, "").trim();
+                const pm = strippedPrev.match(/^(.+?)\s*([（(][^）)]{2,60}[）)])\s*$/);
+                if (pm && pm[1].trim().length >= 2) {
+                    betterLabel = pm[1].trim();
+                    prevNode.textContent = "";
+                    a.insertAdjacentText("afterend", normalizeParensZh(pm[2]));
+                } else if (strippedPrev.length >= 2) {
+                    betterLabel = strippedPrev;
+                    prevNode.textContent = "";
+                } else {
+                    betterLabel = inferAccessibleLinkLabel(href, origText, prevText, title);
+                }
+            } else {
+                betterLabel = inferAccessibleLinkLabel(href, origText, prevText, title);
+            }
             linkTextFixedCount++;
+        }
+
+        const extMatch = href.match(/\.(pdf|odt|ods|docx?|xlsx?|pptx?|zip|rar)(?:[?#]|$)/i);
+        const extTag = extMatch ? `(${extMatch[1].toUpperCase().replace(/X$/, "")})` : "";
+        if (extTag && !betterLabel.toUpperCase().includes(extTag)) {
+            betterLabel = `${betterLabel}${extTag}`;
         }
 
         const opensNew = a.getAttribute("target") === "_blank" || /^https?:\/\//i.test(href);
         if (opensNew) {
             a.setAttribute("target", "_blank");
             a.setAttribute("rel", "noopener noreferrer");
-            const visibleText = betterLabel.includes("另開新視窗") ? betterLabel : `${betterLabel}（另開新視窗）`;
-            a.textContent = visibleText;
-            a.setAttribute("title", visibleText);
-            a.setAttribute("aria-label", visibleText);
+            const srTip = betterLabel.includes("另開新視窗") ? betterLabel : `${betterLabel}（另開新視窗）`;
+            a.textContent = betterLabel;
+            a.setAttribute("title", srTip);
+            a.setAttribute("aria-label", srTip);
         } else {
             a.textContent = betterLabel;
             a.setAttribute("title", betterLabel);
@@ -3954,10 +4141,10 @@ function optimizeXoopsAccessibleHtml(inputContent, options = {}) {
         linkEnhancedCount++;
     });
     if (linkTextFixedCount > 0) {
-        changes.push(`已將 ${linkTextFixedCount} 個裸露網址或模糊字眼（「點這裡／連結／more」）優化為具明確語意的連結文字`);
+        changes.push(`已將 ${linkTextFixedCount} 個裸露網址／模糊連結直接整合為具明確語意的乾淨連結文字`);
     }
     if (linkEnhancedCount > 0) {
-        changes.push(`已為 ${linkEnhancedCount} 個超連結補上「另開新視窗」視覺提示、title 與 aria-label（並確保高對比藍色底線）`);
+        changes.push(`已為 ${linkEnhancedCount} 個超連結補齊另開新視窗提示（title 與 aria-label）及高對比藍色底線`);
     }
 
     // Rule 5b: Color contrast audit & normalization (WCAG 2.1 AA >= 4.5:1 against white #ffffff)
@@ -4077,6 +4264,7 @@ function initSchoolRepostFeature() {
     const useSourceHtmlRow = document.getElementById("schoolUseSourceHtmlRow");
     const useSourceHtmlChk = document.getElementById("schoolUseSourceHtml");
     const a11yReportDetails = document.getElementById("schoolA11yReportDetails");
+    const a11yVisualPreview = document.getElementById("schoolA11yVisualPreview");
     const a11yChecklist = document.getElementById("schoolA11yChecklist");
     const a11yHtmlPreview = document.getElementById("schoolA11yHtmlPreview");
     const btnCopyA11yHtml = document.getElementById("btnCopyA11yHtml");
@@ -4112,16 +4300,21 @@ function initSchoolRepostFeature() {
     function refreshSchoolA11yReport(openDetails = false) {
         const useA11y = !a11yOptimizeChk || a11yOptimizeChk.checked;
         if (!useA11y) {
+            const rawHtml = getPreparedSchoolContentHtml();
             if (a11yBadge) {
                 a11yBadge.textContent = "已停用";
                 a11yBadge.className = "px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[10px] font-bold";
             }
+            if (a11yVisualPreview) a11yVisualPreview.innerHTML = rawHtml;
             if (a11yChecklist) a11yChecklist.innerHTML = `<li>未啟用無障礙自動優化（將以原始格式送出）</li>`;
-            if (a11yHtmlPreview) a11yHtmlPreview.textContent = getPreparedSchoolContentHtml();
+            if (a11yHtmlPreview) a11yHtmlPreview.textContent = rawHtml;
             return;
         }
         const html = getPreparedSchoolContentHtml();
         const res = lastA11yResult || { html, changes: [], warnings: [] };
+        if (a11yVisualPreview) {
+            a11yVisualPreview.innerHTML = res.html;
+        }
         if (a11yBadge) {
             if (res.warnings.length > 0) {
                 a11yBadge.textContent = `✅ 已優化 ${res.changes.length} 項・⚠️ ${res.warnings.length} 項待確認`;
