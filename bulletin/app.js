@@ -3718,12 +3718,13 @@ function buildSemanticHtmlFromPlainText(rawText, articleTitle) {
         const matches = [...str.matchAll(urlRe)];
         if (matches.length === 0) return escapeSchoolHtml(str);
 
-        // If the entire line is "<Label> [(Note)] <single URL>", merge <Label> directly into the hyperlink!
+        // If the entire line is "<Short Label> [(Note)] <single URL>", merge <Label> directly into the hyperlink!
         if (matches.length === 1) {
             const m = matches[0];
             const before = str.slice(0, m.index).trim();
             const after = str.slice(m.index + m[0].length).replace(/^[。.\s]+$/, "").trim();
-            if (before && before.length <= 55 && !/[。；！？]/.test(before) && !after) {
+            const beforeCore = before.replace(/[（(][^）)]*[）)]/g, "").trim();
+            if (beforeCore && beforeCore.length <= 36 && !/[。，；！？]/.test(beforeCore) && !after) {
                 return parseLinkLabelItemLine(before, m[1], articleTitle);
             }
         }
