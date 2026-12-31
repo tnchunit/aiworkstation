@@ -84,6 +84,9 @@
   function getBulletinUrlForCurrentMode() {
     const effective = getEffectiveBulletinMode();
     if (effective === 'local') {
+      if (state.hubServerMode) {
+        return './bulletin/index.html';
+      }
       return LOCAL_BULLETIN_URL;
     }
     if (state.cloudBulletinUrl) {
@@ -102,15 +105,21 @@
         ? '雲端 Vercel'
         : '網頁版';
 
+    const airenameSameOrigin =
+      state.envMode === 'vercel-cloud' || state.envMode === 'local-hub';
+
     return [
       {
         id: 'airename',
         name: '公文解壓縮重命名',
         shortDesc: '線上公文 ZIP 解壓縮與智慧辨識重命名工作台',
-        url: 'https://tnchunit.github.io/airename/index.html',
+        url: airenameSameOrigin
+          ? './airename/index.html'
+          : 'https://tnchunit.github.io/airename/index.html',
+        externalUrl: 'https://tnchunit.github.io/airename/index.html',
         icon: 'rename',
         builtin: true,
-        tag: '線上工具',
+        tag: airenameSameOrigin ? '支援建資料夾' : '線上工具',
       },
       {
         id: 'bulletin',
@@ -128,13 +137,13 @@
       },
       {
         id: 'pdf-tool',
-        name: 'PDF 全能工具箱',
-        shortDesc: 'PDF 合併・分割・編輯・OCR 轉 Word 工具（GitHub Pages 線上同步）',
-        url: 'https://tnchunit.github.io/pdftool/',
-        externalUrl: 'https://tnchunit.github.io/pdftool/',
+        name: 'PDF 合併分割轉Word',
+        shortDesc: '本機瀏覽器端 PDF 合併、分割與 OCR 轉 Word 工具',
+        url: './pdf-tool/index.html',
+        externalUrl: './pdf-tool/index.html',
         icon: 'pdf',
         builtin: true,
-        tag: '線上工具',
+        tag: state.envMode === 'local-hub' ? '本機離線' : '瀏覽器運算',
       },
     ];
   }

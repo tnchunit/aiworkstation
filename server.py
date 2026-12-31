@@ -283,6 +283,36 @@ class HubRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
+        if path == "/airename" or path == "/airename/":
+            self.send_response(302)
+            self.send_header("Location", "/airename/index.html")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        if path.startswith("/airename/"):
+            rel = path[len("/airename/") :].lstrip("/") or "index.html"
+            upstream_url = f"https://tnchunit.github.io/airename/{rel}"
+            try:
+                req = urllib.request.Request(
+                    upstream_url,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0"},
+                    method="HEAD" if head_only else "GET",
+                )
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    body = b"" if head_only else resp.read()
+                    ctype = resp.headers.get("Content-Type") or guess_content_type(rel)
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    if not head_only:
+                        self.wfile.write(body)
+            except Exception as exc:
+                self._send_not_found(f"無法載入公文解壓縮工具（{upstream_url}）：{exc}")
+            return
+
         if path.startswith("/pdf-tool/"):
             rel = path[len("/pdf-tool/") :]
             target = safe_resolve(PDF_TOOL_DIR, rel) or safe_resolve(
