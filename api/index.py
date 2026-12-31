@@ -430,4 +430,38 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(pub_res)
             return
 
+        if path == "/api/school/attachments":
+            bid = str(req_data.get("bulletin_id") or "").strip()
+            selected_targets = req_data.get("selected_attachment_targets")
+            b_cookie = (req_data.get("bulletin_cookie") or initial_cookie or bulletin_client.get_cookies_string() or "").strip()
+            if not bid:
+                self._send_json({"success": False, "error": "請提供公告編號"}, 400)
+                return
+
+            bc = BulletinClient()
+            if b_cookie:
+                bc.set_cookie_string(b_cookie)
+
+            fetched = bc.fetch_attachment_bytes(bid, selected_targets=selected_targets)
+            max_single_bytes = int(3.1 * 1024 * 1024)  # Stay safely under Vercel 4.5MB response cap after base64
+            files_out = []
+            skipped = []
+            for fname, fbytes, fmime in fetched:
+                if len(fbytes) > max_single_bytes:
+                    skipped.append({
+                        "filename": fname,
+                        "size": len(fbytes),
+                        "reason": "單檔超過雲端 3MB 傳輸限制，請改由下載資料夾手動拖入"
+                    })
+                    continue
+                files_out.append({
+                    "filename": fname,
+                    "mime": fmime or "application/octet-stream",
+                    "size": len(fbytes),
+                    "base64": base64.b64encode(fbytes).decode("ascii"),
+                })
+
+            self._send_json({"success": True, "files": files_out, "skipped": skipped})
+            return
+
         self._send_json({"success": False, "error": "未知 API"}, 404)
