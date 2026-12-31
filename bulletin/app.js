@@ -4278,7 +4278,7 @@ function initSchoolRepostFeature() {
     function getPreparedSchoolContentHtml() {
         const curText = contentInput ? contentInput.value : "";
         const titleVal = (titleInput && titleInput.value.trim()) || "";
-        const appendLink = Boolean(appendSourceChk && appendSourceChk.checked);
+        const appendLink = false;
         const useA11y = !a11yOptimizeChk || a11yOptimizeChk.checked;
         const userEditedText = schoolOriginalPlainText && curText.trim() !== schoolOriginalPlainText.trim();
         const rawSource = (schoolSourceContentHtml && useSourceHtmlChk && useSourceHtmlChk.checked && !userEditedText)
@@ -4567,10 +4567,7 @@ function initSchoolRepostFeature() {
 
     if (btnCopyContent) {
         btnCopyContent.addEventListener("click", async () => {
-            let txt = (contentInput && contentInput.value.trim()) || "";
-            if (appendSourceChk && appendSourceChk.checked && schoolCurrentBid) {
-                txt += `\n\n📌 相關資訊請參閱：臺南市教育局公告（編號 ${schoolCurrentBid}） https://bulletin.tn.edu.tw/ViewDetail.aspx?bid=${schoolCurrentBid}`;
-            }
+            const txt = (contentInput && contentInput.value.trim()) || "";
             if (!txt) return;
             try { await navigator.clipboard.writeText(txt); showBookmarkletNotice("✅ 已複製公告內文到剪貼簿！"); } catch {}
         });
