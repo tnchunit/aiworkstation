@@ -823,7 +823,46 @@
                                 <span>文末附上教育局公告連結</span>
                             </label>
                         </div>
-                        <textarea id="schoolContentInput" rows="6" class="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="公告內文將由教育局公告自動帶入，可自由增刪微調"></textarea>
+                        <textarea id="schoolContentInput" rows="6" class="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="公告內文將由教育局公告自動帶入，可自由增刪微調（亦可直接貼上 HTML 原始碼）"></textarea>
+
+                        <!-- WCAG 2.1 AA / Taiwan A11y Auto-Optimizer Panel -->
+                        <div id="schoolA11yPanel" class="mt-2.5 p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-2">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <label class="inline-flex items-center space-x-2 cursor-pointer text-xs font-bold text-indigo-950">
+                                    <input type="checkbox" id="schoolA11yOptimize" checked class="rounded text-indigo-600 focus:ring-indigo-500">
+                                    <span>♿ 填入前自動執行 XOOPS 無障礙網頁優化（WCAG 2.1 AA）</span>
+                                </label>
+                                <div class="flex items-center space-x-1.5">
+                                    <span id="schoolA11yBadge" class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold">待檢核</span>
+                                    <button type="button" id="btnRunSchoolA11yCheck" class="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-300 rounded-lg text-[11px] font-bold transition-colors">
+                                        🔍 檢核預覽
+                                    </button>
+                                </div>
+                            </div>
+                            <label id="schoolUseSourceHtmlRow" class="hidden flex items-center space-x-1.5 text-[11px] text-indigo-900 cursor-pointer">
+                                <input type="checkbox" id="schoolUseSourceHtml" checked class="rounded text-indigo-600 focus:ring-indigo-500">
+                                <span>保留原教育局公告 HTML 表格／圖片結構並套用無障礙優化（若手動修改上方純文字將改以文字為主）</span>
+                            </label>
+                            <details id="schoolA11yReportDetails" class="bg-white rounded-lg border border-indigo-200/80">
+                                <summary class="px-3 py-2 cursor-pointer text-[11px] font-bold text-indigo-800 select-none flex items-center justify-between">
+                                    <span>📋 查看無障礙修改清單與優化後 HTML 原始碼</span>
+                                    <span class="text-[10px] font-normal text-slate-400">標題階層・圖片 alt・表格・連結・列表・對比度</span>
+                                </summary>
+                                <div class="px-3 pb-3 pt-1 space-y-2.5 border-t border-indigo-100">
+                                    <div>
+                                        <div class="text-[11px] font-bold text-slate-700 mb-1">修改項目與無障礙檢核重點：</div>
+                                        <ul id="schoolA11yChecklist" class="list-disc list-inside text-[11px] text-slate-600 space-y-1"></ul>
+                                    </div>
+                                    <div>
+                                        <div class="flex items-center justify-between mb-1">
+                                            <span class="text-[11px] font-bold text-slate-700">優化後 XOOPS 相容 HTML 原始碼：</span>
+                                            <button type="button" id="btnCopyA11yHtml" class="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded text-[10px] font-bold">📋 複製優化 HTML</button>
+                                        </div>
+                                        <pre id="schoolA11yHtmlPreview" class="max-h-40 overflow-auto p-2.5 bg-slate-900 text-emerald-300 rounded-lg text-[10px] font-mono whitespace-pre-wrap break-all"></pre>
+                                    </div>
+                                </div>
+                            </details>
+                        </div>
                     </div>
 
                     <!-- Tags -->

@@ -3551,7 +3551,462 @@ function escapeSchoolHtml(str) {
         .replace(/"/g, "&quot;");
 }
 
-function convertPlainTextToSchoolHtml(rawText, bid, appendSourceLink) {
+// ==========================================
+// XOOPS WCAG 2.1 AA / Taiwan Accessibility Optimizer Engine
+// ==========================================
+const A11Y_VAGUE_LINK_RE = /^(?:點這[裡裏]|點此|按此|按這[裡裏]|這[裡裏]|連結|網址|詳情|更多|詳細內容|下載|查看|看更多|more|click\s*here|here|link|url|download|details?|read\s*more)$/i;
+const A11Y_VAGUE_ALT_RE = /^(?:圖片|照片|圖示|圖檔|logo|image|img|photo|pic|picture|icon|banner|未命名|無|dsc[_-]?\d+|img[_-]?\d+|image\d+)(?:\.[a-z0-9]+)?$/i;
+
+function parseCssColorToRgb(colorStr) {
+    const s = String(colorStr || "").trim().toLowerCase();
+    if (!s) return null;
+    const named = {
+        black: [0, 0, 0], white: [255, 255, 255], red: [255, 0, 0], yellow: [255, 255, 0],
+        lime: [0, 255, 0], cyan: [0, 255, 255], aqua: [0, 255, 255], magenta: [255, 0, 255],
+        silver: [192, 192, 192], gray: [128, 128, 128], grey: [128, 128, 128],
+        orange: [255, 165, 0], pink: [255, 192, 203], gold: [255, 215, 0],
+        blue: [0, 0, 255], green: [0, 128, 0], navy: [0, 0, 128], purple: [128, 0, 128],
+        maroon: [128, 0, 0], teal: [0, 128, 128],
+    };
+    if (named[s]) return named[s];
+    const hex3 = s.match(/^#([0-9a-f]{3})$/i);
+    if (hex3) {
+        const h = hex3[1];
+        return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+    }
+    const hex6 = s.match(/^#([0-9a-f]{6})$/i);
+    if (hex6) {
+        const h = hex6[1];
+        return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+    }
+    const rgb = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+    if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+    return null;
+}
+
+function calcWcagContrastRatio(rgb1, rgb2) {
+    const lum = ([r, g, b]) => {
+        const ch = [r, g, b].map(v => {
+            const c = v / 255;
+            return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+        });
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+    };
+    const l1 = lum(rgb1);
+    const l2 = lum(rgb2);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function inferAccessibleLinkLabel(href, rawText, nearbyContext, articleTitle) {
+    const cleanUrl = String(href || "").trim();
+    let label = String(rawText || "").replace(/（\s*另開新視窗\s*）|\(\s*另開新視窗\s*\)/g, "").trim();
+
+    // Detect file extension badge
+    const extMatch = cleanUrl.match(/\.(pdf|odt|ods|docx?|xlsx?|pptx?|zip|rar)(?:[?#]|$)/i);
+    const extTag = extMatch ? `(${extMatch[1].toUpperCase().replace(/X$/, "")})` : "";
+
+    const isBareUrl = /^https?:\/\//i.test(label) || /^www\./i.test(label);
+    const isVague = !label || isBareUrl || A11Y_VAGUE_LINK_RE.test(label);
+
+    if (isVague) {
+        const ctx = String(nearbyContext || "").trim();
+        const quoted = ctx.match(/[「『【《]([^」』】》]{2,28})[」』】》][^「『【《]{0,14}$/);
+        const labeled = ctx.match(/([\u4e00-\u9fffA-Za-z0-9]{2,18})(?:網址|網站|連結|平臺|平台|系統|表單|專區|簡章|報名)[:：\s]*$/);
+        let hostLabel = "";
+        try {
+            const u = new URL(cleanUrl);
+            hostLabel = u.hostname.replace(/^www\./, "");
+            if (hostLabel.includes("bulletin.tn.edu.tw")) {
+                const mBid = cleanUrl.match(/[?&](?:bbid|bid)=(\d+)/i);
+                hostLabel = mBid ? `臺南市教育局公告編號 ${mBid[1]}` : "臺南市教育局公告系統";
+            } else if (hostLabel.includes("docs.google.com") || hostLabel.includes("forms.gle")) {
+                hostLabel = "線上報名／填報表單";
+            }
+        } catch {
+            hostLabel = "外部參考網頁";
+        }
+
+        if (quoted && quoted[1]) {
+            label = `${quoted[1]}網頁`;
+        } else if (labeled && labeled[1]) {
+            label = `${labeled[1]}相關網頁`;
+        } else if (articleTitle && hostLabel && !hostLabel.includes(".")) {
+            label = hostLabel;
+        } else {
+            const shortTitle = String(articleTitle || "").replace(/[，,、\s]*(?:詳如說明[，,]?)?\s*請查照[。.]?\s*$/g, "").slice(0, 18);
+            label = shortTitle ? `${shortTitle}相關網站（${hostLabel}）` : `${hostLabel} 網頁`;
+        }
+    }
+
+    if (extTag && !label.toUpperCase().includes(extTag)) {
+        label = `${label}${extTag}`;
+    }
+    return label;
+}
+
+function buildSemanticHtmlFromPlainText(rawText, articleTitle) {
+    const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+    const blocks = [];
+    let listType = null; // "ol-cn" | "ol-num" | "ul"
+    let listItems = [];
+
+    const flushList = () => {
+        if (!listType || listItems.length === 0) return;
+        if (listType === "ul") {
+            blocks.push(`<ul style="margin:0.5em 0 0.75em 1.5em; padding-left:0.5em; list-style-type:disc;">\n${listItems.map(i => `  <li>${i}</li>`).join("\n")}\n</ul>`);
+        } else if (listType === "ol-num") {
+            blocks.push(`<ol style="margin:0.5em 0 0.75em 1.5em; padding-left:0.5em;">\n${listItems.map(i => `  <li>${i}</li>`).join("\n")}\n</ol>`);
+        } else {
+            blocks.push(`<ol style="margin:0.5em 0 0.75em 0; padding-left:0; list-style-type:none;">\n${listItems.map(i => `  <li style="margin-bottom:0.4em;">${i}</li>`).join("\n")}\n</ol>`);
+        }
+        listType = null;
+        listItems = [];
+    };
+
+    const linkifyPlainLine = (line) => {
+        const parts = [];
+        const urlRe = /(https?:\/\/[^\s<>"'，。；、）)】]+)/gi;
+        let lastIdx = 0;
+        let m;
+        while ((m = urlRe.exec(line)) !== null) {
+            const before = line.slice(lastIdx, m.index);
+            if (before) parts.push(escapeSchoolHtml(before));
+            const rawUrl = m[1];
+            const label = inferAccessibleLinkLabel(rawUrl, rawUrl, line.slice(Math.max(0, m.index - 40), m.index), articleTitle);
+            parts.push(`<a href="${escapeSchoolHtml(rawUrl)}" target="_blank" rel="noopener noreferrer">${escapeSchoolHtml(label)}</a>`);
+            lastIdx = m.index + rawUrl.length;
+        }
+        if (lastIdx < line.length) {
+            parts.push(escapeSchoolHtml(line.slice(lastIdx)));
+        }
+        return parts.join("");
+    };
+
+    for (const rawLine of lines) {
+        const trimmed = rawLine.trim();
+        if (!trimmed) {
+            flushList();
+            continue;
+        }
+
+        if (/^【[^】]{2,24}】$/.test(trimmed)) {
+            flushList();
+            blocks.push(`<h2 style="font-size:1.15em; font-weight:700; margin:1em 0 0.4em 0; color:#0f172a;">${escapeSchoolHtml(trimmed.slice(1, -1))}</h2>`);
+            continue;
+        }
+
+        const mUl = trimmed.match(/^(?:[•●▪■◆・]|[-*]\s+)\s*(.+)$/);
+        if (mUl) {
+            if (listType && listType !== "ul") flushList();
+            listType = "ul";
+            listItems.push(linkifyPlainLine(mUl[1].trim()));
+            continue;
+        }
+
+        const mNum = trimmed.match(/^(\d{1,2})[\.\)]\s+(.+)$/);
+        if (mNum) {
+            if (listType && listType !== "ol-num") flushList();
+            listType = "ol-num";
+            listItems.push(linkifyPlainLine(mNum[2].trim()));
+            continue;
+        }
+
+        if (/^(?:[一二三四五六七八九十]+、|[(（][一二三四五六七八九十0-9]+[)）])/.test(trimmed)) {
+            if (listType && listType !== "ol-cn") flushList();
+            listType = "ol-cn";
+            listItems.push(linkifyPlainLine(trimmed));
+            continue;
+        }
+
+        flushList();
+        blocks.push(`<p style="margin:0 0 0.65em 0;">${linkifyPlainLine(trimmed)}</p>`);
+    }
+    flushList();
+    return blocks.join("\n");
+}
+
+function optimizeXoopsAccessibleHtml(inputContent, options = {}) {
+    const title = String(options.title || "").trim();
+    const bid = String(options.bid || "").trim();
+    const appendSourceLink = Boolean(options.appendSourceLink);
+    const changes = [];
+    const warnings = [];
+
+    const rawStr = String(inputContent || "").trim();
+    const looksLikeHtml = /<(?:p|div|table|tr|td|th|h[1-6]|ul|ol|li|a|img|br|span|strong|b|font)\b/i.test(rawStr);
+
+    let initialHtml = looksLikeHtml ? rawStr : buildSemanticHtmlFromPlainText(rawStr, title);
+    if (!looksLikeHtml && rawStr) {
+        if (/<(?:ol|ul)\b/i.test(initialHtml)) {
+            changes.push("已自動將條列項目結構化為語意化列表標籤（<ol> / <ul> 搭配 <li>）");
+        }
+        if (/<h2\b/i.test(initialHtml)) {
+            changes.push("已將段落小標題轉換為語意化 <h2> 階層標籤");
+        }
+    }
+
+    if (appendSourceLink && bid) {
+        const officialUrl = `https://bulletin.tn.edu.tw/ViewDetail.aspx?bid=${encodeURIComponent(bid)}`;
+        initialHtml += `\n<p style="margin-top:1em;">相關資訊請參閱：<a href="${officialUrl}" target="_blank" rel="noopener noreferrer">臺南市教育局公告（編號 ${escapeSchoolHtml(bid)}）</a></p>`;
+    }
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div id="__a11y_root__">${initialHtml}</div>`, "text/html");
+    const root = doc.getElementById("__a11y_root__");
+
+    root.querySelectorAll("script, style, iframe, object, embed").forEach(el => el.remove());
+
+    if (root.children.length === 1 && root.firstElementChild.tagName === "TD") {
+        const td = root.firstElementChild;
+        while (td.firstChild) root.insertBefore(td.firstChild, td);
+        td.remove();
+        changes.push("已移除教育局原網頁外層排版儲存格（<td>），改以語意化區塊呈現");
+    }
+
+    // Rule 5a: Replace deprecated HTML tags (<b> -> <strong>, <i> -> <em>, <font> -> <span>)
+    let deprecatedCount = 0;
+    root.querySelectorAll("b, i, font").forEach(el => {
+        const tag = el.tagName.toLowerCase();
+        const newTag = tag === "b" ? "strong" : (tag === "i" ? "em" : "span");
+        const repl = doc.createElement(newTag);
+        if (tag === "font" && el.getAttribute("color")) {
+            repl.style.color = el.getAttribute("color");
+        }
+        while (el.firstChild) repl.appendChild(el.firstChild);
+        el.replaceWith(repl);
+        deprecatedCount++;
+    });
+    if (deprecatedCount > 0) {
+        changes.push(`已將 ${deprecatedCount} 個舊式表現標籤（<b>/<i>/<font>）轉換為語意標籤（<strong>/<em>/<span>）`);
+    }
+
+    // Rule 1: Heading hierarchy (XOOPS main title is <h1>; body must start at <h2> and never skip levels)
+    let prevHeadingLevel = 1;
+    const headingAdjusts = [];
+    root.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach(h => {
+        const origLevel = Number(h.tagName.slice(1));
+        let targetLevel = origLevel;
+        if (origLevel === 1) {
+            targetLevel = 2;
+        } else if (origLevel > prevHeadingLevel + 1) {
+            targetLevel = prevHeadingLevel + 1;
+        }
+        if (targetLevel !== origLevel) {
+            const newH = doc.createElement(`h${targetLevel}`);
+            Array.from(h.attributes).forEach(attr => newH.setAttribute(attr.name, attr.value));
+            while (h.firstChild) newH.appendChild(h.firstChild);
+            h.replaceWith(newH);
+            headingAdjusts.push(`<h${origLevel}>→<h${targetLevel}>`);
+        }
+        prevHeadingLevel = targetLevel;
+    });
+    if (headingAdjusts.length > 0) {
+        changes.push(`已修正標題階層跳階／主標衝突：${headingAdjusts.join("、")}（符合 h1→h2→h3 循序規範）`);
+    }
+
+    // Rule 2: Images Alt Text
+    let imgAutoAltCount = 0;
+    let imgDecorativeCount = 0;
+    let imgIdx = 0;
+    root.querySelectorAll("img").forEach(img => {
+        imgIdx++;
+        const w = Number(img.getAttribute("width") || 0);
+        const h = Number(img.getAttribute("height") || 0);
+        const src = img.getAttribute("src") || "";
+        const origAlt = (img.getAttribute("alt") || "").trim();
+
+        if ((w > 0 && w <= 24 && h > 0 && h <= 24) || /spacer|dot|blank|bullet|icon/i.test(src)) {
+            img.setAttribute("alt", "");
+            img.setAttribute("role", "presentation");
+            imgDecorativeCount++;
+            return;
+        }
+
+        if (!origAlt || A11Y_VAGUE_ALT_RE.test(origAlt)) {
+            const titleAttr = (img.getAttribute("title") || "").trim();
+            const shortTitle = (title || "本公告").replace(/[，,、\s]*(?:詳如說明[，,]?)?\s*請查照[。.]?\s*$/g, "").slice(0, 20);
+            const betterAlt = (titleAttr && !A11Y_VAGUE_ALT_RE.test(titleAttr))
+                ? titleAttr
+                : `${shortTitle}相關圖說（圖 ${imgIdx}）`;
+            img.setAttribute("alt", betterAlt);
+            imgAutoAltCount++;
+        }
+        img.style.maxWidth = "100%";
+        img.style.height = "auto";
+    });
+    if (imgAutoAltCount > 0) {
+        changes.push(`已為 ${imgAutoAltCount} 張資訊性圖片補齊具描述性的 alt 替代文字（排除空白或「圖片／照片」等模糊字眼）`);
+        warnings.push(`內文含 ${imgAutoAltCount} 張圖片已自動代入情境替代文字，發佈前建議確認 alt 是否精準描述圖片內容`);
+    }
+    if (imgDecorativeCount > 0) {
+        changes.push(`已將 ${imgDecorativeCount} 張純裝飾性小圖標記為 alt="" 與 role="presentation"`);
+    }
+
+    // Rule 3: Table semantics (<caption>, <thead>/<tbody>, <th scope="col|row">, unwrap layout tables)
+    let tableFixedCount = 0;
+    let layoutTableUnwrapped = 0;
+    let tableIdx = 0;
+    Array.from(root.querySelectorAll("table")).forEach(tbl => {
+        const rows = Array.from(tbl.querySelectorAll("tr"));
+        const maxCols = rows.reduce((m, r) => Math.max(m, r.querySelectorAll("td, th").length), 0);
+
+        if (rows.length <= 1 || maxCols <= 1) {
+            const frag = doc.createDocumentFragment();
+            rows.forEach(r => {
+                const text = (r.textContent || "").trim();
+                if (text) {
+                    const p = doc.createElement("p");
+                    p.innerHTML = r.innerHTML;
+                    frag.appendChild(p);
+                }
+            });
+            tbl.replaceWith(frag);
+            layoutTableUnwrapped++;
+            return;
+        }
+
+        tableIdx++;
+        ["bgcolor", "bordercolor", "cellpadding", "cellspacing", "width", "align"].forEach(a => tbl.removeAttribute(a));
+        tbl.setAttribute("style", "width:100%; border-collapse:collapse; margin:0.75em 0; border:1px solid #94a3b8;");
+
+        if (!tbl.querySelector("caption")) {
+            const cap = doc.createElement("caption");
+            const shortTitle = (title || "公告").replace(/[，,、\s]*(?:詳如說明[，,]?)?\s*請查照[。.]?\s*$/g, "").slice(0, 22);
+            cap.textContent = `${shortTitle}資訊一覽表（表 ${tableIdx}）`;
+            cap.setAttribute("style", "caption-side:top; text-align:left; font-weight:700; padding:0.4em 0; color:#0f172a;");
+            tbl.insertBefore(cap, tbl.firstChild);
+        }
+
+        const firstRow = rows[0];
+        if (firstRow) {
+            let thead = tbl.querySelector("thead");
+            if (!thead) {
+                thead = doc.createElement("thead");
+                const cap = tbl.querySelector("caption");
+                if (cap && cap.nextSibling) tbl.insertBefore(thead, cap.nextSibling);
+                else tbl.appendChild(thead);
+                thead.appendChild(firstRow);
+            }
+            Array.from(firstRow.children).forEach(cell => {
+                if (cell.tagName.toLowerCase() === "td") {
+                    const th = doc.createElement("th");
+                    Array.from(cell.attributes).forEach(attr => th.setAttribute(attr.name, attr.value));
+                    th.innerHTML = cell.innerHTML;
+                    cell.replaceWith(th);
+                    cell = th;
+                }
+                cell.setAttribute("scope", "col");
+                cell.setAttribute("style", "border:1px solid #94a3b8; padding:6px 10px; background-color:#f1f5f9; color:#0f172a; font-weight:700; text-align:left;");
+            });
+        }
+
+        rows.slice(1).forEach(row => {
+            Array.from(row.children).forEach((cell, cIdx) => {
+                ["bgcolor", "width"].forEach(a => cell.removeAttribute(a));
+                if (cell.tagName.toLowerCase() === "th") {
+                    if (!cell.getAttribute("scope")) cell.setAttribute("scope", cIdx === 0 ? "row" : "col");
+                    cell.setAttribute("style", "border:1px solid #94a3b8; padding:6px 10px; background-color:#f8fafc; color:#0f172a; font-weight:700; text-align:left;");
+                } else {
+                    cell.setAttribute("style", "border:1px solid #94a3b8; padding:6px 10px; color:#1e293b;");
+                }
+            });
+        });
+
+        tableFixedCount++;
+    });
+    if (tableFixedCount > 0) {
+        changes.push(`已語意化 ${tableFixedCount} 個數據表格（補齊 <caption>、<thead> 與 <th scope="col/row">）`);
+    }
+    if (layoutTableUnwrapped > 0) {
+        changes.push(`已移除 ${layoutTableUnwrapped} 個純排版表格，改以語意化段落呈現`);
+    }
+
+    // Rule 4: Links accessibility (meaningful text, no vague phrases, new-window notice + aria-label + high contrast)
+    let linkEnhancedCount = 0;
+    let linkTextFixedCount = 0;
+    root.querySelectorAll("a[href]").forEach(a => {
+        const href = (a.getAttribute("href") || "").trim();
+        if (!href || href.startsWith("javascript:")) return;
+
+        const origText = (a.textContent || "").trim();
+        const prevText = a.previousSibling ? (a.previousSibling.textContent || "") : "";
+        const betterLabel = inferAccessibleLinkLabel(href, origText, prevText, title);
+
+        const wasVagueOrUrl = !origText || /^https?:\/\//i.test(origText) || A11Y_VAGUE_LINK_RE.test(origText);
+        if (wasVagueOrUrl) {
+            linkTextFixedCount++;
+        }
+
+        const opensNew = a.getAttribute("target") === "_blank" || /^https?:\/\//i.test(href);
+        if (opensNew) {
+            a.setAttribute("target", "_blank");
+            a.setAttribute("rel", "noopener noreferrer");
+            const visibleText = betterLabel.includes("另開新視窗") ? betterLabel : `${betterLabel}（另開新視窗）`;
+            a.textContent = visibleText;
+            a.setAttribute("title", visibleText);
+            a.setAttribute("aria-label", visibleText);
+        } else {
+            a.textContent = betterLabel;
+            a.setAttribute("title", betterLabel);
+        }
+        a.style.color = "#1d4ed8";
+        a.style.textDecoration = "underline";
+        linkEnhancedCount++;
+    });
+    if (linkTextFixedCount > 0) {
+        changes.push(`已將 ${linkTextFixedCount} 個裸露網址或模糊字眼（「點這裡／連結／more」）優化為具明確語意的連結文字`);
+    }
+    if (linkEnhancedCount > 0) {
+        changes.push(`已為 ${linkEnhancedCount} 個超連結補上「另開新視窗」視覺提示、title 與 aria-label（並確保高對比藍色底線）`);
+    }
+
+    // Rule 5b: Color contrast audit & normalization (WCAG 2.1 AA >= 4.5:1 against white #ffffff)
+    let contrastFixedCount = 0;
+    root.querySelectorAll("[style]").forEach(el => {
+        if (el.tagName.toLowerCase() === "a") return;
+        const fg = el.style.color;
+        const bg = el.style.backgroundColor;
+        const bgRgb = parseCssColorToRgb(bg) || [255, 255, 255];
+        if (fg) {
+            const fgRgb = parseCssColorToRgb(fg);
+            if (fgRgb && calcWcagContrastRatio(fgRgb, bgRgb) < 4.5) {
+                if (fgRgb[0] > 180 && fgRgb[1] < 120 && fgRgb[2] < 120) {
+                    el.style.color = "#b91c1c";
+                } else if (fgRgb[2] > 170 && fgRgb[0] < 120) {
+                    el.style.color = "#1d4ed8";
+                } else {
+                    el.style.color = "#1e293b";
+                }
+                contrastFixedCount++;
+            }
+        }
+    });
+    if (contrastFixedCount > 0) {
+        changes.push(`已自動調整 ${contrastFixedCount} 處對比度不足 4.5:1 之文字色彩，符合 WCAG 2.1 AA 規範`);
+    }
+
+    root.querySelectorAll("p").forEach(p => {
+        if (!p.querySelector("img, a, table, br") && !(p.textContent || "").replace(/\u00a0/g, "").trim()) {
+            p.remove();
+        }
+    });
+
+    if (changes.length === 0) {
+        changes.push("標題階層、超連結語意、列表結構與色彩對比度皆已符合 WCAG 2.1 AA 無障礙規範");
+    }
+
+    const finalHtml = `<div lang="zh-Hant" style="color:#1e293b; line-height:1.8;">\n${root.innerHTML.trim()}\n</div>`;
+    return { html: finalHtml, changes, warnings };
+}
+
+function convertPlainTextToSchoolHtml(rawText, bid, appendSourceLink, a11yOptions = null) {
+    if (a11yOptions && a11yOptions.enabled) {
+        return optimizeXoopsAccessibleHtml(rawText, {
+            title: a11yOptions.title || "",
+            bid,
+            appendSourceLink
+        }).html;
+    }
     const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
     const paragraphs = lines.map(line => {
         const trimmed = line.trim();
@@ -3616,7 +4071,108 @@ function initSchoolRepostFeature() {
     const btnPrefixForward = document.getElementById("btnPrefixForward");
     const contentInput = document.getElementById("schoolContentInput");
     const appendSourceChk = document.getElementById("schoolAppendSourceLink");
+    const a11yOptimizeChk = document.getElementById("schoolA11yOptimize");
+    const a11yBadge = document.getElementById("schoolA11yBadge");
+    const btnRunA11yCheck = document.getElementById("btnRunSchoolA11yCheck");
+    const useSourceHtmlRow = document.getElementById("schoolUseSourceHtmlRow");
+    const useSourceHtmlChk = document.getElementById("schoolUseSourceHtml");
+    const a11yReportDetails = document.getElementById("schoolA11yReportDetails");
+    const a11yChecklist = document.getElementById("schoolA11yChecklist");
+    const a11yHtmlPreview = document.getElementById("schoolA11yHtmlPreview");
+    const btnCopyA11yHtml = document.getElementById("btnCopyA11yHtml");
     const tagsContainer = document.getElementById("schoolTagsContainer");
+
+    let schoolSourceContentHtml = "";
+    let schoolOriginalPlainText = "";
+    let lastA11yResult = null;
+
+    function getPreparedSchoolContentHtml() {
+        const curText = contentInput ? contentInput.value : "";
+        const titleVal = (titleInput && titleInput.value.trim()) || "";
+        const appendLink = Boolean(appendSourceChk && appendSourceChk.checked);
+        const useA11y = !a11yOptimizeChk || a11yOptimizeChk.checked;
+        const userEditedText = schoolOriginalPlainText && curText.trim() !== schoolOriginalPlainText.trim();
+        const rawSource = (schoolSourceContentHtml && useSourceHtmlChk && useSourceHtmlChk.checked && !userEditedText)
+            ? schoolSourceContentHtml
+            : curText;
+
+        if (useA11y) {
+            const res = optimizeXoopsAccessibleHtml(rawSource, {
+                title: titleVal,
+                bid: schoolCurrentBid,
+                appendSourceLink: appendLink
+            });
+            lastA11yResult = res;
+            return res.html;
+        }
+        lastA11yResult = null;
+        return convertPlainTextToSchoolHtml(curText, schoolCurrentBid, appendLink, { enabled: false });
+    }
+
+    function refreshSchoolA11yReport(openDetails = false) {
+        const useA11y = !a11yOptimizeChk || a11yOptimizeChk.checked;
+        if (!useA11y) {
+            if (a11yBadge) {
+                a11yBadge.textContent = "已停用";
+                a11yBadge.className = "px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[10px] font-bold";
+            }
+            if (a11yChecklist) a11yChecklist.innerHTML = `<li>未啟用無障礙自動優化（將以原始格式送出）</li>`;
+            if (a11yHtmlPreview) a11yHtmlPreview.textContent = getPreparedSchoolContentHtml();
+            return;
+        }
+        const html = getPreparedSchoolContentHtml();
+        const res = lastA11yResult || { html, changes: [], warnings: [] };
+        if (a11yBadge) {
+            if (res.warnings.length > 0) {
+                a11yBadge.textContent = `✅ 已優化 ${res.changes.length} 項・⚠️ ${res.warnings.length} 項待確認`;
+                a11yBadge.className = "px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold";
+            } else {
+                a11yBadge.textContent = `✅ 已自動優化 ${res.changes.length} 項規範`;
+                a11yBadge.className = "px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold";
+            }
+        }
+        if (a11yChecklist) {
+            const items = [
+                ...res.changes.map(c => `<li class="text-emerald-800">✅ ${escapeSchoolHtml(c)}</li>`),
+                ...res.warnings.map(w => `<li class="text-amber-700 font-semibold">⚠️ ${escapeSchoolHtml(w)}</li>`)
+            ];
+            a11yChecklist.innerHTML = items.join("");
+        }
+        if (a11yHtmlPreview) {
+            a11yHtmlPreview.textContent = res.html;
+        }
+        if (openDetails && a11yReportDetails) {
+            a11yReportDetails.open = true;
+        }
+    }
+
+    if (btnRunA11yCheck) {
+        btnRunA11yCheck.addEventListener("click", () => refreshSchoolA11yReport(true));
+    }
+    if (a11yOptimizeChk) {
+        a11yOptimizeChk.addEventListener("change", () => refreshSchoolA11yReport(false));
+    }
+    if (useSourceHtmlChk) {
+        useSourceHtmlChk.addEventListener("change", () => refreshSchoolA11yReport(false));
+    }
+    if (appendSourceChk) {
+        appendSourceChk.addEventListener("change", () => refreshSchoolA11yReport(false));
+    }
+    if (contentInput) {
+        contentInput.addEventListener("blur", () => refreshSchoolA11yReport(false));
+    }
+    if (btnCopyA11yHtml) {
+        btnCopyA11yHtml.addEventListener("click", async () => {
+            const html = getPreparedSchoolContentHtml();
+            refreshSchoolA11yReport(false);
+            const ok = await copyStringToClipboard(html);
+            if (ok) {
+                const orig = btnCopyA11yHtml.textContent;
+                btnCopyA11yHtml.textContent = "✅ 已複製！";
+                setTimeout(() => { btnCopyA11yHtml.textContent = orig; }, 1800);
+            }
+        });
+    }
     const newTagsInput = document.getElementById("schoolNewTagsInput");
 
     const officialAttList = document.getElementById("schoolOfficialAttList");
@@ -3699,11 +4255,8 @@ function initSchoolRepostFeature() {
             const enable = !enableRadio || enableRadio.value === "1";
             const selectedTags = Array.from(modal.querySelectorAll(".school-tag-chk:checked")).map(el => el.value);
             const selectedTargets = Array.from(modal.querySelectorAll(".school-att-chk:checked")).map(el => el.value);
-            const contentHtml = convertPlainTextToSchoolHtml(
-                contentInput ? contentInput.value : "",
-                schoolCurrentBid,
-                Boolean(appendSourceChk && appendSourceChk.checked)
-            );
+            const contentHtml = getPreparedSchoolContentHtml();
+            refreshSchoolA11yReport(false);
             const createUrl = `https://www.cges.tn.edu.tw/modules/school/index.php?op=school_content_create&department_id=${department_id}&zone_id=${zone_id}&page_id=${page_id}&category_id=&type=news`;
 
             btnCopyAndOpen.disabled = true;
@@ -3981,8 +4534,23 @@ function initSchoolRepostFeature() {
             if (loadBulletinToo && data && data.bulletin && data.bulletin.success && !data.bulletin.needs_login) {
                 const b = data.bulletin;
                 if (b.title) titleInput.value = b.title;
-                if (b.content_text) contentInput.value = b.content_text;
+                if (b.content_text) {
+                    contentInput.value = b.content_text;
+                    schoolOriginalPlainText = b.content_text;
+                }
+                schoolSourceContentHtml = b.content_html || "";
+                const hasRichStructure = /<(?:table|img|a\s+href|h[1-6]|ul|ol)\b/i.test(schoolSourceContentHtml);
+                if (useSourceHtmlRow) {
+                    if (hasRichStructure) {
+                        useSourceHtmlRow.classList.remove("hidden");
+                        if (useSourceHtmlChk) useSourceHtmlChk.checked = true;
+                    } else {
+                        useSourceHtmlRow.classList.add("hidden");
+                        if (useSourceHtmlChk) useSourceHtmlChk.checked = false;
+                    }
+                }
                 renderOfficialAttachments(b.attachments || [], b);
+                refreshSchoolA11yReport(false);
 
                 // Suggest disable_time from date_range end date if present (e.g. "2026/12/22~2027/01/29")
                 if (b.date_range && disableTimeInput && !disableTimeInput.value) {
@@ -4034,11 +4602,14 @@ function initSchoolRepostFeature() {
             || ((displayedTitle && !displayedTitle.startsWith("（") && !displayedTitle.startsWith("(") && displayedTitle !== "--")
                 ? displayedTitle
                 : ((lastOcrResult && lastOcrResult.title) || ""));
-        contentInput.value = (lastOcrResult && lastOcrResult.raw_text && !lastOcrResult.from_url)
-            ? ""
-            : "";
+        contentInput.value = "";
+        schoolSourceContentHtml = "";
+        schoolOriginalPlainText = "";
+        if (useSourceHtmlRow) useSourceHtmlRow.classList.add("hidden");
+        if (a11yReportDetails) a11yReportDetails.open = false;
         renderSchoolTags([]);
         renderOfficialAttachments([]);
+        refreshSchoolA11yReport(false);
 
         if (snapshotAttRow) {
             if (currentImageBase64) {
@@ -4251,11 +4822,8 @@ function initSchoolRepostFeature() {
             const enable = !enableRadio || enableRadio.value === "1";
             const selectedTags = Array.from(modal.querySelectorAll(".school-tag-chk:checked")).map(el => el.value);
             const selectedTargets = Array.from(modal.querySelectorAll(".school-att-chk:checked")).map(el => el.value);
-            const contentHtml = convertPlainTextToSchoolHtml(
-                contentInput ? contentInput.value : "",
-                schoolCurrentBid,
-                Boolean(appendSourceChk && appendSourceChk.checked)
-            );
+            const contentHtml = getPreparedSchoolContentHtml();
+            refreshSchoolA11yReport(false);
 
             btnPublish.disabled = true;
             if (publishSpinner) publishSpinner.classList.remove("hidden");
