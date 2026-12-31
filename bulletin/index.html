@@ -674,14 +674,14 @@
                     <div class="flex flex-wrap items-center gap-2 pt-0.5">
                         <a id="schoolBookmarkletLink" href="#" draggable="true" class="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg text-xs shadow-sm cursor-grab active:cursor-grabbing transition-colors" title="按住並拖曳到瀏覽器最上方的書籤列，只需設定一次！">
                             <span>⭐</span>
-                            <span>⚡ 填入西港成功國小校網</span>
+                            <span>⚡ 填入校網（含附件）</span>
                         </a>
-                        <span class="text-[11px] text-slate-600">← <b>初次使用</b>：把這顆黃色按鈕拖到瀏覽器書籤列（只做一次）</span>
+                        <span class="text-[11px] text-slate-600">← <b>初次／更新使用</b>：把這顆黃色按鈕拖到書籤列（舊書籤可刪除）</span>
                     </div>
                     <div class="flex flex-wrap items-center gap-2 pt-1 border-t border-emerald-200/80">
-                        <button type="button" id="btnCopyAndOpenSchoolForm" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs shadow-sm transition-colors flex items-center space-x-1.5">
+                        <button type="button" id="btnCopyAndOpenSchoolForm" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold rounded-lg text-xs shadow-sm transition-colors flex items-center space-x-1.5">
                             <span>🚀</span>
-                            <span>複製轉貼內容並開啟校網新增頁</span>
+                            <span id="btnCopyAndOpenText">複製內容與附件並開啟校網新增頁</span>
                         </button>
                         <button type="button" id="btnCopySchoolTitle" class="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-xs font-semibold transition-colors">
                             📋 僅複製標題

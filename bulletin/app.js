@@ -3641,21 +3641,50 @@ function initSchoolRepostFeature() {
         { value: "15", label: "研習" },
     ];
 
-    // Configure 1-click CGES Bookmarklet (runs directly inside www.cges.tn.edu.tw with user's logged-in browser session!)
+    // Configure 1-click CGES Bookmarklet v2 (auto-fills title, CKEditor HTML, tags, times AND real binary files into #content_files!)
     if (bookmarkletLink) {
-        const bmCode = `javascript:(async()=>{try{const raw=await navigator.clipboard.readText();const P="__CGES_REPOST_V1__:";if(!raw||!raw.startsWith(P)){alert("剪貼簿內沒有公告轉貼資料，請先在「教育公告下載助手」點「複製轉貼內容並開啟校網新增頁」！");return;}const d=JSON.parse(raw.slice(P.length));const t=document.querySelector("#content_title,input[name='title']");if(t){t.value=d.title||"";t.dispatchEvent(new Event("input",{bubbles:true}));t.dispatchEvent(new Event("change",{bubbles:true}));}const html=d.content_html||"";const ta=document.querySelector("#editor_content,textarea[name='content']");if(ta){ta.value=html;}if(window.CKEDITOR&&CKEDITOR.instances){const inst=CKEDITOR.instances.editor_content||Object.values(CKEDITOR.instances)[0];if(inst)inst.setData(html);}const en=document.querySelector("#content_enable");if(en&&typeof d.enable==="boolean"){en.checked=d.enable;en.dispatchEvent(new Event("change",{bubbles:true}));}if(Array.isArray(d.tags)&&d.tags.length){document.querySelectorAll("input[name='tags[]']").forEach(cb=>{cb.checked=d.tags.includes(cb.value);});}const nt=document.querySelector("input[name='new_tags']");if(nt&&d.new_tags){nt.value=d.new_tags;}const tt=document.querySelector("#floatingTopTime,input[name='top_time']");if(tt&&d.top_time){tt.value=d.top_time;}const dt=document.querySelector("#floatingDisableTime,input[name='disable_time']");if(dt&&d.disable_time){dt.value=d.disable_time;}const cf=document.querySelector("#content_files");if(cf){cf.style.outline="3px solid #10b981";cf.scrollIntoView({behavior:"smooth",block:"center"});}const msg=document.createElement("div");msg.textContent="✅ 已自動填入公告標題與內文！"+(d.att_count?" 請把附件拖入「相關附檔」後按儲存":" 確認無誤後即可按「儲存」");msg.style.cssText="position:fixed;top:16px;right:16px;z-index:999999;background:#059669;color:#fff;padding:12px 18px;border-radius:12px;font-weight:700;font-size:14px;box-shadow:0 8px 24px rgba(0,0,0,.25)";document.body.appendChild(msg);setTimeout(()=>msg.remove(),6000);}catch(e){alert("自動填入失敗（請確認瀏覽器允許讀取剪貼簿）："+e);}})();`;
+        const bmCode = `javascript:(async()=>{try{const raw=await navigator.clipboard.readText();const P="__CGES_REPOST_V1__:";if(!raw||!raw.startsWith(P)){alert("剪貼簿內沒有公告轉貼資料，請先在「教育公告下載助手」點「複製內容與附件並開啟校網新增頁」！");return;}const d=JSON.parse(raw.slice(P.length));const t=document.querySelector("#content_title,input[name='title']");if(t){t.value=d.title||"";t.dispatchEvent(new Event("input",{bubbles:true}));t.dispatchEvent(new Event("change",{bubbles:true}));}const html=d.content_html||"";const ta=document.querySelector("#editor_content,textarea[name='content']");if(ta){ta.value=html;}if(window.CKEDITOR&&CKEDITOR.instances){const inst=CKEDITOR.instances.editor_content||Object.values(CKEDITOR.instances)[0];if(inst)inst.setData(html);}const en=document.querySelector("#content_enable");if(en&&typeof d.enable==="boolean"){en.checked=d.enable;en.dispatchEvent(new Event("change",{bubbles:true}));}if(Array.isArray(d.tags)&&d.tags.length){document.querySelectorAll("input[name='tags[]']").forEach(cb=>{cb.checked=d.tags.includes(cb.value);});}const nt=document.querySelector("input[name='new_tags']");if(nt&&d.new_tags){nt.value=d.new_tags;}const tt=document.querySelector("#floatingTopTime,input[name='top_time']");if(tt&&d.top_time){tt.value=d.top_time;}const dt=document.querySelector("#floatingDisableTime,input[name='disable_time']");if(dt&&d.disable_time){dt.value=d.disable_time;}let attachedNames=[];const cf=document.querySelector("#content_files,input[name='content_files[]']");if(cf&&Array.isArray(d.files)&&d.files.length>0){const dtObj=new DataTransfer();for(const f of d.files){if(!f||!f.base64)continue;const bin=atob(f.base64);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);dtObj.items.add(new File([bytes],f.filename||"attachment",{type:f.mime||"application/octet-stream"}));attachedNames.push(f.filename||"attachment");}cf.files=dtObj.files;cf.dispatchEvent(new Event("change",{bubbles:true}));cf.style.outline="3px solid #10b981";cf.scrollIntoView({behavior:"smooth",block:"center"});}const msg=document.createElement("div");const skipNote=(Array.isArray(d.skipped)&&d.skipped.length)?("（另有 "+d.skipped.length+" 個大檔需手動拖入："+d.skipped.join("、")+"）"):"";msg.textContent=attachedNames.length?("✅ 已自動填入標題、內文與 "+attachedNames.length+" 個附件（"+attachedNames.join("、")+"）！"+skipNote+" 確認無誤後即可按「儲存」"):("✅ 已自動填入公告標題與內文！"+skipNote+" 確認無誤後即可按「儲存」");msg.style.cssText="position:fixed;top:16px;right:16px;max-width:460px;z-index:999999;background:#059669;color:#fff;padding:12px 18px;border-radius:12px;font-weight:700;font-size:14px;line-height:1.5;box-shadow:0 8px 24px rgba(0,0,0,.25)";document.body.appendChild(msg);setTimeout(()=>msg.remove(),8000);}catch(e){alert("自動填入失敗（請確認瀏覽器允許讀取剪貼簿）："+e);}})();`;
         bookmarkletLink.setAttribute("href", bmCode);
         bookmarkletLink.addEventListener("click", (e) => {
             e.preventDefault();
-            alert("請用滑鼠「按住並拖曳」這顆黃色按鈕到瀏覽器最上方的書籤列（只需拖一次）！\n\n之後按「複製轉貼內容並開啟校網新增頁」，在校網頁面點書籤列上的「⚡ 填入西港成功國小校網」就會瞬間填好標題與內文！");
+            alert("請用滑鼠「按住並拖曳」這顆黃色按鈕到瀏覽器最上方的書籤列（若有舊版書籤請先右鍵刪除，再拖這顆新版含附件功能）！\n\n之後按「複製內容與附件並開啟校網新增頁」，到校網點書籤列上的「⚡ 填入校網（含附件）」就會連同 PDF／ODT 附件一次填好！");
         });
     }
 
-    function showBookmarkletNotice(msg) {
+    function showBookmarkletNotice(msg, isHtml = false) {
         if (!bookmarkletStatus) return;
-        bookmarkletStatus.textContent = msg;
+        if (isHtml) bookmarkletStatus.innerHTML = msg;
+        else bookmarkletStatus.textContent = msg;
         bookmarkletStatus.classList.remove("hidden");
     }
+
+    async function copyStringToClipboard(str) {
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(str);
+                return true;
+            }
+        } catch {
+            // fallback below
+        }
+        try {
+            const tmp = document.createElement("textarea");
+            tmp.value = str;
+            tmp.style.position = "fixed";
+            tmp.style.opacity = "0";
+            document.body.appendChild(tmp);
+            tmp.focus();
+            tmp.select();
+            const ok = document.execCommand("copy");
+            tmp.remove();
+            return Boolean(ok);
+        } catch {
+            return false;
+        }
+    }
+
+    const btnCopyAndOpenText = document.getElementById("btnCopyAndOpenText");
+    let lastPreparedBookmarkletPayload = "";
 
     if (btnCopyAndOpen) {
         btnCopyAndOpen.addEventListener("click", async () => {
@@ -3669,12 +3698,68 @@ function initSchoolRepostFeature() {
             const enableRadio = modal.querySelector('input[name="schoolEnableMode"]:checked');
             const enable = !enableRadio || enableRadio.value === "1";
             const selectedTags = Array.from(modal.querySelectorAll(".school-tag-chk:checked")).map(el => el.value);
-            const selectedAttCount = modal.querySelectorAll(".school-att-chk:checked").length + schoolExtraFiles.length;
+            const selectedTargets = Array.from(modal.querySelectorAll(".school-att-chk:checked")).map(el => el.value);
             const contentHtml = convertPlainTextToSchoolHtml(
                 contentInput ? contentInput.value : "",
                 schoolCurrentBid,
                 Boolean(appendSourceChk && appendSourceChk.checked)
             );
+            const createUrl = `https://www.cges.tn.edu.tw/modules/school/index.php?op=school_content_create&department_id=${department_id}&zone_id=${zone_id}&page_id=${page_id}&category_id=&type=news`;
+
+            btnCopyAndOpen.disabled = true;
+            const bundledFiles = [];
+            const skippedNames = [];
+
+            // 1. Fetch checked official attachments one-by-one (avoids Vercel 4.5MB single response limit)
+            if (selectedTargets.length > 0 && schoolCurrentBid && isServerMode) {
+                for (let i = 0; i < selectedTargets.length; i++) {
+                    if (btnCopyAndOpenText) {
+                        btnCopyAndOpenText.textContent = `正在抓取附件 (${i + 1}/${selectedTargets.length})...`;
+                    }
+                    try {
+                        const resp = await fetch(getApiUrl("/api/school/attachments"), {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                                bulletin_id: schoolCurrentBid,
+                                selected_attachment_targets: [selectedTargets[i]],
+                                bulletin_cookie: getSavedCookie()
+                            })
+                        });
+                        const attData = await resp.json();
+                        if (attData && attData.success) {
+                            if (Array.isArray(attData.files)) bundledFiles.push(...attData.files);
+                            if (Array.isArray(attData.skipped)) {
+                                attData.skipped.forEach(s => skippedNames.push(s.filename || "大檔"));
+                            }
+                        }
+                    } catch (e) {
+                        console.warn("Fetch attachment for bookmarklet failed:", e);
+                    }
+                }
+            }
+
+            // 2. Include optional snapshot image if checked
+            if (includeSnapshotChk && includeSnapshotChk.checked && currentImageBase64) {
+                const rawB64 = currentImageBase64.includes(",") ? currentImageBase64.split(",")[1] : currentImageBase64;
+                bundledFiles.push({
+                    filename: `${currentScreenshotPrefix}_${schoolCurrentBid || "公告"}.jpg`,
+                    mime: "image/jpeg",
+                    base64: rawB64
+                });
+            }
+
+            // 3. Include any manually added local files
+            for (const ef of schoolExtraFiles) {
+                if (ef && ef.base64) {
+                    const rawB64 = ef.base64.includes(",") ? ef.base64.split(",")[1] : ef.base64;
+                    bundledFiles.push({
+                        filename: ef.filename,
+                        mime: ef.type || "application/octet-stream",
+                        base64: rawB64
+                    });
+                }
+            }
 
             const payloadStr = "__CGES_REPOST_V1__:" + JSON.stringify({
                 title,
@@ -3684,24 +3769,44 @@ function initSchoolRepostFeature() {
                 new_tags: (newTagsInput && newTagsInput.value.trim()) || "",
                 top_time: (topTimeInput && topTimeInput.value.trim()) || "",
                 disable_time: (disableTimeInput && disableTimeInput.value.trim()) || "",
-                att_count: selectedAttCount
+                files: bundledFiles,
+                skipped: skippedNames
             });
+            lastPreparedBookmarkletPayload = payloadStr;
 
-            try {
-                await navigator.clipboard.writeText(payloadStr);
-            } catch {
-                // Fallback textarea copy
-                const tmp = document.createElement("textarea");
-                tmp.value = payloadStr;
-                document.body.appendChild(tmp);
-                tmp.select();
-                document.execCommand("copy");
-                tmp.remove();
+            const copied = await copyStringToClipboard(payloadStr);
+
+            btnCopyAndOpen.disabled = false;
+            if (btnCopyAndOpenText) btnCopyAndOpenText.textContent = "複製內容與附件並開啟校網新增頁";
+
+            const fileSummary = bundledFiles.length > 0
+                ? `（含 ${bundledFiles.length} 個附件：${bundledFiles.map(f => f.filename).join("、")}）`
+                : "（無夾帶附件）";
+            const skipSummary = skippedNames.length > 0
+                ? `；另有超過雲端單檔限制需手動拖入：${skippedNames.join("、")}`
+                : "";
+
+            if (copied) {
+                window.open(createUrl, "_blank");
+                showBookmarkletNotice(`✅ 已複製標題、內文${fileSummary}${skipSummary}並開啟校網新增頁！到新分頁點書籤列「⚡ 填入校網（含附件）」即可一次填入。`);
+            } else {
+                // If browser blocked clipboard after async fetch, give instant synchronous 1-click button
+                showBookmarkletNotice(
+                    `<div class="flex flex-wrap items-center justify-between gap-2">
+                        <span>📦 附件已抓取完成${escapeSchoolHtml(fileSummary)}！請點右側按鈕完成複製並開校網：</span>
+                        <button type="button" id="btnRetrySyncCopyOpen" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold">📋 立即複製並開啟校網</button>
+                    </div>`,
+                    true
+                );
+                const retryBtn = document.getElementById("btnRetrySyncCopyOpen");
+                if (retryBtn) {
+                    retryBtn.addEventListener("click", async () => {
+                        await copyStringToClipboard(lastPreparedBookmarkletPayload);
+                        window.open(createUrl, "_blank");
+                        showBookmarkletNotice(`✅ 已複製標題、內文${fileSummary}${skipSummary}並開啟校網新增頁！到新分頁點書籤列「⚡ 填入校網（含附件）」即可一次填入。`);
+                    });
+                }
             }
-
-            const createUrl = `https://www.cges.tn.edu.tw/modules/school/index.php?op=school_content_create&department_id=${department_id}&zone_id=${zone_id}&page_id=${page_id}&category_id=&type=news`;
-            window.open(createUrl, "_blank");
-            showBookmarkletNotice("✅ 已複製轉貼資料並開啟校網「新增公告」頁！請到新分頁點一下書籤列的「⚡ 填入西港成功國小校網」即可自動填表。");
         });
     }
 
